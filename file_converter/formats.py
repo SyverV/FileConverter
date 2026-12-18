@@ -3,8 +3,10 @@ import os
 
 AUDIO_OUT = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff", "wma"]
 VIDEO_OUT = ["mp4", "mkv", "mov", "webm", "avi", "wmv", "gif"]
-IMAGE_OUT = ["jpg", "png", "webp", "bmp", "tiff", "gif", "ico", "tga"]
-DOC_OUT = ["docx", "odt", "rtf", "html", "md", "txt", "epub", "tex", "rst"]
+IMAGE_OUT = ["jpg", "png", "webp", "bmp", "tiff", "gif", "ico", "tga", "pdf"]
+DOC_OUT = ["pdf", "docx", "odt", "rtf", "html", "md", "txt", "epub", "tex", "rst"]
+# From a PDF: its text (read by Poppler, OCR for scans), or a picture per page.
+PDF_OUT = ["txt", "docx", "odt", "html", "md", "png", "jpg"]
 DATA_OUT = ["csv", "tsv", "json"]
 
 AUDIO_IN = {"mp3", "wav", "flac", "m4a", "aac", "ogg", "oga", "opus", "aif", "aiff",
@@ -16,16 +18,17 @@ IMAGE_IN = {"jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "
 DOC_IN = {"docx", "odt", "rtf", "html", "htm", "md", "markdown", "txt", "epub", "tex",
           "rst", "org", "textile"}
 DATA_IN = {"csv", "tsv", "json"}
+PDF_IN = {"pdf"}
 
 KINDS = (("audio", AUDIO_IN), ("video", VIDEO_IN), ("image", IMAGE_IN),
-         ("document", DOC_IN), ("data", DATA_IN))
+         ("document", DOC_IN), ("data", DATA_IN), ("pdf", PDF_IN))
 
 KIND_LABEL = {"audio": "Audio", "video": "Video", "image": "Picture",
-              "document": "Document", "data": "Data table"}
+              "document": "Document", "data": "Data table", "pdf": "PDF"}
 
-# The program each kind needs (None: Python does it itself).
+# The program each kind needs (None: Python does it itself); see tools_for().
 TOOL = {"audio": "ffmpeg", "video": "ffmpeg", "image": "ffmpeg",
-        "document": "pandoc", "data": None}
+        "document": "pandoc", "data": None, "pdf": "poppler"}
 
 # Other spellings of the same format.
 ALIASES = {"jpeg": "jpg", "jfif": "jpg", "tif": "tiff", "htm": "html", "aif": "aiff",
@@ -33,7 +36,7 @@ ALIASES = {"jpeg": "jpg", "jfif": "jpg", "tif": "tiff", "htm": "html", "aif": "a
 
 # Every target, in the order the "Convert to" list shows them.
 ALL_TARGETS = []
-for _group in (AUDIO_OUT, VIDEO_OUT, IMAGE_OUT, DOC_OUT, DATA_OUT):
+for _group in (AUDIO_OUT, VIDEO_OUT, IMAGE_OUT, DOC_OUT, DATA_OUT, PDF_OUT):
     for _t in _group:
         if _t not in ALL_TARGETS:
             ALL_TARGETS.append(_t)
@@ -72,6 +75,8 @@ def targets_for(path):
         out = list(DOC_OUT)
     elif kind == "data":
         out = list(DATA_OUT)
+    elif kind == "pdf":
+        out = list(PDF_OUT)
     else:
         return []
     own = normal(ext_of(path))
@@ -80,3 +85,16 @@ def targets_for(path):
 
 def can_convert(path, target):
     return target in targets_for(path)
+
+
+def tools_for(path, target):
+    """The helper programs a conversion needs (names as in tools.py)."""
+    kind = kind_of(path)
+    if target == "pdf" and kind == "document":
+        return ["pandoc", "edge"]  # pandoc makes a web page, Edge prints it
+    if target == "pdf" and kind == "image":
+        return [] if normal(ext_of(path)) == "jpg" else ["ffmpeg"]
+    if kind == "pdf" and target in ("docx", "odt", "md"):
+        return ["poppler", "pandoc"]
+    tool = TOOL.get(kind)
+    return [tool] if tool else []

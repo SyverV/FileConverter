@@ -43,15 +43,19 @@ class App:
         self.dark = bool(self.saved.get("dark", True))  # dark by default, as NetFinder
         theme.apply(root, self.dark)
 
+        # Bottom bar, as in NetFinder: name and version left, Light/Dark mode right.
+        bar = ttk.Frame(root, padding=(10, 0, 10, 6))
+        bar.pack(side="bottom", fill="x")
+        ttk.Label(bar, text=f"{APP_NAME} {VERSION}", style="Hint.TLabel").pack(side="left")
+        self.theme_btn = ttk.Button(bar, text=theme.toggle_text(), command=self.toggle_theme)
+        self.theme_btn.pack(side="right")
+
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=4, pady=4)
         self.convert_frame = ttk.Frame(self.tabs)
         self.tabs.add(self.convert_frame, text="  Convert files  ")
         self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools)
         self.tabs.add(self.pdf.frame, text="  PDF pages  ")
-        # Light/Dark mode: top right, on the tabs' row, so it is always there.
-        self.theme_btn = ttk.Button(root, text=theme.toggle_text(), command=self.toggle_theme)
-        self.theme_btn.place(relx=1.0, x=-8, y=4, anchor="ne")
 
         self._build()
         files = list(files)
@@ -167,7 +171,7 @@ class App:
         """Show the helper programs only when one is missing (with Install)."""
         for w in self.tool_frame.winfo_children():
             w.destroy()
-        missing = [n for n in ("ffmpeg", "pandoc") if not tools.find(n)]
+        missing = [n for n in ("ffmpeg", "pandoc", "poppler", "edge") if not tools.find(n)]
         if missing:
             self.tool_sep.pack(fill="x", padx=8, pady=(6, 2))
             self.tool_frame.pack(fill="x", padx=8, pady=(0, 8))
@@ -272,9 +276,13 @@ class App:
             return "Unknown file type: skipped"
         if target and not formats.can_convert(path, target):
             return f"Can't become {target}: skipped"
-        tool = formats.TOOL[kind]
-        if tool and not tools.find(tool):
-            return f"Needs {tool} (install below)"
+        for tool in formats.tools_for(path, target) if target else []:
+            if not tools.find(tool):
+                return f"Needs {convert._tool_name(tool)} (install below)"
+        if kind == "pdf" and target in ("png", "jpg"):
+            return "Ready (one picture per page)"
+        if kind == "pdf":
+            return "Ready (text only, not the layout)"
         return "Ready"
 
     def _set_row(self, iid, text, tag=""):
@@ -318,7 +326,7 @@ class App:
         for iid, f in self.files.items():
             if f["status"] == "done" and f.get("target") == target:
                 continue  # already converted to this format
-            if self._waiting_text(f["path"], target) == "Ready":
+            if self._waiting_text(f["path"], target).startswith("Ready"):
                 jobs.append((iid, f["path"]))
         if not jobs:
             self.status.configure(text=f"None of the files can be converted to {target}.")
@@ -369,7 +377,13 @@ class App:
                 self.events.put(("row", iid, f"Failed: {type(e).__name__}: {e}", "error", None))
             else:
                 ok += 1
-                self.events.put(("row", iid, f"Done: {os.path.basename(out)}", "done", out))
+                if isinstance(out, list):  # a PDF as pictures: one per page
+                    text = (f"Done: {len(out)} pictures ({os.path.basename(out[0])} … "
+                            f"{os.path.basename(out[-1])})")
+                    out = out[0]
+                else:
+                    text = f"Done: {os.path.basename(out)}"
+                self.events.put(("row", iid, text, "done", out))
             self.events.put(("progress", (n + 1) / total))
         self.events.put(("finished", ok, failed, target))
 

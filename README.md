@@ -86,6 +86,9 @@ Opens in the same tab, like a PDF in a browser. **Pages** or Esc goes back.
 | Picture | jpg, png, webp, bmp, tiff, gif, ico, tga, ppm/pgm/pbm | jpg, png, webp, bmp, tiff, gif, ico, tga (animated gif also to mp4/webm) | ffmpeg |
 | Document | docx, odt, rtf, html, md, txt, epub, tex, rst, org, textile | docx, odt, rtf, html, md, txt, epub, tex, rst | pandoc |
 | Data table | csv, tsv, json | csv, tsv, json | Python itself |
+| Document → PDF | docx, odt, rtf, html, md, txt, epub, tex, rst, org, textile | pdf (A4) | pandoc makes a web page, Microsoft Edge prints it (offline, no window) |
+| Picture → PDF | any picture above | pdf (one A4 page) | Python (jpg), ffmpeg (others) |
+| PDF | pdf | txt, docx, odt, html, md (the text and paragraphs, not the layout); png, jpg (one picture per page, 150 dpi: "name p1.png", …) | Poppler; scanned pages are read with OCR (Tesseract) |
 
 The PDF tab uses qpdf (pages), Poppler (page pictures, text check) and
 Tesseract (OCR). Tesseract's Norwegian language file is kept in
@@ -108,7 +111,10 @@ only while something is missing) when it has finished. They are found even befor
 - CSV is written for Excel with Norwegian settings: `;` between columns, UTF-8
   with BOM. CSV input with `,` `;` tab or `|` is detected; old Windows-1252
   files (æøå) are read correctly.
-- PDF output is not included (it would need LaTeX or LibreOffice).
+- PDFs are printed on A4 with Edge, which comes with Windows; web pictures in a
+  document are not fetched (nothing goes to the internet).
+- A PDF becomes a Word or text file with its words and paragraphs only:
+  columns, tables and pictures are not kept (no free tool does that well).
 
 The window opens where you left it: same size, position and maximised
 state (on the main screen if its monitor is gone).

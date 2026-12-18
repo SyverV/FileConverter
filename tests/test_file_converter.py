@@ -57,7 +57,10 @@ class FormatTests(unittest.TestCase):
         for kind, exts in formats.KINDS:
             for ext in exts:
                 for t in formats.targets_for("x." + ext):
-                    if kind in ("audio", "video", "image"):
+                    if t == "pdf" or kind == "pdf":
+                        self.assertTrue(t == "pdf" or t in convert.PDF_PICTURES
+                                        or t in ("txt", "html") or t in convert.PANDOC_OUT)
+                    elif kind in ("audio", "video", "image"):
                         self.assertTrue(convert.ffmpeg_args(t, kind, ext), (ext, t))
                     elif kind == "document":
                         convert.pandoc_args("in", "out", t, ext)  # KeyError if missing

@@ -14,13 +14,14 @@ import subprocess
 # tool -> winget package id
 PACKAGES = {"ffmpeg": "Gyan.FFmpeg", "pandoc": "JohnMacFarlane.Pandoc",
             "qpdf": "QPDF.QPDF", "poppler": "oschwartz10612.Poppler",
-            "tesseract": "tesseract-ocr.tesseract"}
+            "tesseract": "tesseract-ocr.tesseract", "edge": "Microsoft.Edge"}
 
 PURPOSE = {"ffmpeg": "audio, video and pictures", "pandoc": "documents",
-           "qpdf": "PDF pages", "poppler": "PDF page pictures", "tesseract": "OCR"}
+           "qpdf": "PDF pages", "poppler": "reading PDFs", "tesseract": "OCR",
+           "edge": "making PDFs"}
 
 # tool -> its main program; other programs that come with a tool
-EXE = {"poppler": "pdftoppm"}
+EXE = {"poppler": "pdftoppm", "edge": "msedge"}
 SIBLING = {"ffprobe": "ffmpeg", "pdftotext": "poppler"}
 
 # OCR languages (Tesseract names) and where their files come from
@@ -49,6 +50,9 @@ def _candidates(name, env):
     elif name == "qpdf":
         for p in programs:
             yield from sorted(glob.glob(os.path.join(p, "qpdf*", "bin", exe)), reverse=True)
+    elif name == "edge":  # comes with Windows
+        for p in programs:
+            yield os.path.join(p, "Microsoft", "Edge", "Application", exe)
     elif name == "tesseract":
         if local:
             yield os.path.join(local, "Programs", "Tesseract-OCR", exe)
