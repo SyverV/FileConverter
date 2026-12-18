@@ -7,7 +7,8 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, VERSION, convert, formats, settings, tools
+from . import APP_NAME, VERSION, convert, formats, settings, theme, tools
+from .pdf_tab import PdfTab
 
 ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icon.ico")
 
@@ -31,22 +32,39 @@ class App:
         self.saved = settings.load()
 
         root.title(f"{APP_NAME} {VERSION}")
-        root.geometry(self.saved.get("geometry", "760x500"))
-        root.minsize(620, 380)
+        root.geometry(self.saved.get("geometry", "980x680"))
+        root.minsize(760, 480)
         if os.path.isfile(ICON):
             try:
                 root.iconbitmap(ICON)
             except tk.TclError:
                 pass
-        style = ttk.Style(root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
-        style.configure("Hint.TLabel", foreground="#555555")
-        style.configure("Warn.TLabel", foreground="#b45309")
+        self.dark = bool(self.saved.get("dark", True))  # dark by default, as NetFinder
+        theme.apply(root, self.dark)
+
+        bar = ttk.Frame(root, padding=(10, 0, 10, 6))
+        bar.pack(side="bottom", fill="x")
+        ttk.Label(bar, text=f"{APP_NAME} {VERSION}", style="Hint.TLabel").pack(side="left")
+        self.theme_btn = ttk.Button(bar, text="Light mode" if self.dark else "Dark mode",
+                                    command=self.toggle_theme)
+        self.theme_btn.pack(side="right")
+
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, padx=4, pady=4)
+        self.convert_frame = ttk.Frame(self.tabs)
+        self.tabs.add(self.convert_frame, text="  Convert files  ")
+        self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools)
+        self.tabs.add(self.pdf.frame, text="  PDF pages  ")
 
         self._build()
-        self.add_files(files)
+        files = list(files)
+        if files and all(formats.ext_of(f) == "pdf" for f in files):
+            self.tabs.select(self.pdf.frame)  # PDFs alone: edit their pages
+            root.after(200, lambda: self.pdf.add_files(files))
+        else:
+            self.add_files(files)
+            if self.saved.get("tab") == "pdf" and not files:
+                self.tabs.select(self.pdf.frame)
         self.check_tools()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self._poll)
@@ -54,7 +72,7 @@ class App:
     # ------------------------------------------------------------ layout
 
     def _build(self):
-        root = self.root
+        root = self.convert_frame
         pad = {"padx": 8, "pady": 4}
 
         top = ttk.Frame(root)
@@ -82,8 +100,7 @@ class App:
         bar.pack(side="right", fill="y")
         self.tree.bind("<Double-1>", self.show_output)
         self.tree.bind("<Delete>", lambda e: self.remove_selected())
-        self.tree.tag_configure("error", foreground="#b91c1c")
-        self.tree.tag_configure("done", foreground="#15803d")
+        self._tag_colours()
 
         opts = ttk.Frame(root)
         opts.pack(fill="x", **pad)
@@ -133,6 +150,20 @@ class App:
         self.folder_entry.configure(state=state)
         self.browse_btn.configure(state=state)
 
+    def _tag_colours(self):
+        col = theme.colours()
+        self.tree.tag_configure("error", foreground=col["error"])
+        self.tree.tag_configure("done", foreground=col["done"])
+
+    def toggle_theme(self):
+        self.dark = not self.dark
+        self.saved["dark"] = self.dark
+        settings.save(self.saved)
+        theme.apply(self.root, self.dark)
+        self.theme_btn.configure(text="Light mode" if self.dark else "Dark mode")
+        self._tag_colours()
+        self.pdf.apply_theme()
+
     # ------------------------------------------------------------ tools
 
     def check_tools(self):
@@ -151,6 +182,7 @@ class App:
                            command=lambda n=name: self.install(n)).pack(side="left", padx=(6, 0))
         ttk.Button(self.tool_frame, text="Check again", command=self.check_tools).pack(side="right")
         self.refresh_rows()
+        self.pdf.check_tools()
 
     def install(self, name):
         if not messagebox.askokcancel(
@@ -391,7 +423,11 @@ class App:
             self.stop = True
             self.converter.cancel()
             self.worker.join(timeout=5)
+        if not self.pdf.can_close():
+            return
+        self.saved["tab"] = "pdf" if self.tabs.select() == str(self.pdf.frame) else "convert"
         self._remember()
+        self.pdf.close()
         self.root.destroy()
 
 

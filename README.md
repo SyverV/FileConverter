@@ -1,7 +1,34 @@
 # File Converter
 
-A simple Windows program that converts common audio, video, picture, document
-and data files. Add files, pick a format, press **Convert**. Works offline.
+A simple Windows program with two tabs:
+
+- **Convert files**: converts common audio, video, picture, document and data
+  files. Add files, pick a format, press **Convert**.
+- **PDF pages**: a grid of page pictures. Pick pages, drag them to a new place,
+  rotate, delete, combine several PDFs, add pictures as A4 pages, make scanned
+  pages searchable (OCR, Norwegian + English), save all or only the picked pages.
+
+Works offline. Dark mode by default; the button at the bottom right switches
+to light mode (remembered).
+
+## PDF pages
+
+- Click a page to pick it; Ctrl+click and Shift+click pick more; Ctrl+A picks all.
+- Drag picked pages to move them (a violet line shows where they land).
+- Rotate left/right (Ctrl+L / Ctrl+R), Delete, Undo (Ctrl+Z, 50 steps).
+  Right-click for Rotate 180°, Move to start/end and the rest.
+- Double-click a page to see it larger.
+- **Save PDF…** writes all pages, **Save selected…** only the picked ones (to
+  split a PDF). Saving over the file you opened is safe: the program works on
+  copies in a temporary folder.
+- Pages are copied by qpdf without being redrawn, so text, quality and links
+  stay as they were. Bookmarks of the original files are not kept.
+- **Make searchable (OCR)** adds invisible text to pages that have none (scans,
+  photos) so you can search and copy. Pages that already have text are left
+  alone. An OCR'd page becomes a 300 dpi picture with the text on top.
+- Pictures (jpg, png, ...) become A4 pages, portrait or landscape by their shape.
+- Starting the program with only PDFs (drop on the icon, Send to) opens them in
+  this tab.
 
 ## Start
 
@@ -24,10 +51,14 @@ start files offer to install it.
 | Document | docx, odt, rtf, html, md, txt, epub, tex, rst, org, textile | docx, odt, rtf, html, md, txt, epub, tex, rst | pandoc |
 | Data table | csv, tsv, json | csv, tsv, json | Python itself |
 
-ffmpeg and pandoc are free programs. If one is missing, the window shows an
-**Install…** button that opens a console running `winget install` for it; press
-**Check again** when it has finished. They are found even before Windows
-updates the PATH.
+The PDF tab uses qpdf (pages), Poppler (page pictures, text check) and
+Tesseract (OCR). Tesseract's Norwegian language file is kept in
+`%LOCALAPPDATA%\FileConverter\tessdata` (with English copied next to it).
+
+All helper programs are free. If one is missing, the window shows an
+**Install…** button that opens a console running `winget install` for it (for
+Tesseract it also downloads the Norwegian language); press **Check again** when
+it has finished. They are found even before Windows updates the PATH.
 
 ## Rules it follows
 
@@ -51,7 +82,11 @@ Settings (last format and folder, window size) are kept in
 - `file_converter/formats.py`: known file types and what each can become
 - `file_converter/convert.py`: ffmpeg/pandoc commands and the csv/tsv/json code
 - `file_converter/tools.py`: finding and installing ffmpeg and pandoc
-- `file_converter/app.py`: the window (Tkinter)
+- `file_converter/app.py`: the window (Tkinter) and the Convert tab
+- `file_converter/pdf.py`: PDF pages: open, move, rotate, delete, save (qpdf), page
+  pictures (pdftoppm), pictures to A4 PDF, OCR (Tesseract). No window code.
+- `file_converter/pdf_tab.py`: the PDF pages tab (page grid, drag and drop)
+- `file_converter/theme.py`: dark and light mode (adapted from NetFinder)
 - `tools/make_icon.ps1`: builds `icon.ico` (violet tile, two arrows)
 
 ## Tests

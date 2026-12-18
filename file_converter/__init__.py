@@ -2,4 +2,4 @@
 
 APP_NAME = "File Converter"
 APP_ID = "FileConverter"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
