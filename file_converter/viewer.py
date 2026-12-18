@@ -19,7 +19,8 @@ SIZES = {"S": (1.0, 10), "M": (2.5, 14), "L": (5.0, 22)}  # line width pt, text 
 DRAW_COLOURS = ["#e11d48", "#2563eb", "#16a34a", "#111827", "#f97316"]
 MARK_COLOURS = ["#facc15", "#4ade80", "#38bdf8", "#f472b6"]
 HIT, HIT_NOW = "#f97316", "#ea580c"
-TOOLS = [("pointer", "Move the page (drag), scroll, Ctrl+wheel zooms"),
+SELECT_COLOUR, SELECT_ALPHA = "#3b82f6", 0.35  # selected text, like a browser
+TOOLS = [("pointer", "Select text (drag over words) and move the page (drag elsewhere)"),
          ("highlight", "Highlight: drag over text"), ("pen", "Pen: draw freely"),
          ("line", "Line"), ("arrow", "Arrow"), ("rect", "Box"), ("ellipse", "Circle"),
          ("text", "Text: click where it goes, type, press Enter"),
@@ -59,6 +60,9 @@ class Viewer:
         self._resize_job = None
         self._render_job = None
         self.draw_shown = False
+        self.sel = None              # (page key, first word, last word) of selected text
+        self.mode = None             # what a left-drag does now: "select" or "pan"
+        self._sel_job = None
         self.column_shown = bool(tab.saved.get("viewer_column", True))
         self._build()
 
@@ -100,8 +104,9 @@ class Viewer:
         top.line()
         b["draw"] = top.button("pen", "Draw", self.toggle_draw,
                                tip="Show the drawing tools: highlight, pen, shapes, text")
-        b["copy"] = top.button("copy", "", self.copy_text, side="right",
-                               tip="Copy this page's text (also OCR text) to the clipboard")
+        b["copy"] = top.button("copy", "", self.copy_selection, side="right",
+                               tip="Copy the selected text, or the whole page's text "
+                                   "(OCR text too)")
         top.line(side="right")
         b["down"] = top.button("down", "", lambda: self.next_hit(1), side="right",
                                tip="Next match (Enter)")
@@ -178,8 +183,13 @@ class Viewer:
         c.bind("<Shift-MouseWheel>",
                lambda e: c.xview_scroll(-1 * (e.delta // 120), "units"))
         c.bind("<Motion>", self._hover)
+        c.bind("<Double-1>", self.select_word)
+        c.bind("<Button-3>", self._context_menu)
+        # the middle button always moves the page
+        c.bind("<ButtonPress-2>", lambda e: c.scan_mark(e.x, e.y))
+        c.bind("<B2-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
         for widget in (c, self.frame):
-            widget.bind("<Escape>", lambda e: self.close())
+            widget.bind("<Escape>", lambda e: self._escape())
             widget.bind("<Prior>", lambda e: self.step(-1))
             widget.bind("<Next>", lambda e: self.step(1))
             widget.bind("<Control-plus>", lambda e: self.step_zoom(1))
@@ -187,6 +197,8 @@ class Viewer:
             widget.bind("<Control-minus>", lambda e: self.step_zoom(-1))
             widget.bind("<Control-Key-0>", lambda e: self.set_zoom("page"))
             widget.bind("<Control-z>", lambda e: self.undo())
+            widget.bind("<Control-c>", lambda e: self.copy_selection())
+            widget.bind("<Control-a>", lambda e: self.select_all_text())
             widget.bind("<Control-f>", lambda e: self.focus_search())
         c.bind("<Left>", lambda e: self.step(-1))
         c.bind("<Right>", lambda e: self.step(1))
@@ -222,6 +234,12 @@ class Viewer:
                 except tk.TclError:
                     pass
 
+    def _escape(self):
+        if self._selected():  # first Esc clears the selection, the next goes back
+            self._set_selection(None)
+            return "break"
+        return self.close()
+
     def close(self):
         self._cancel_text()
         self.tab.close_viewer(self.index)
@@ -249,6 +267,7 @@ class Viewer:
         for key in ("left", "right"):
             self.btn[key].set_enabled(free)
         self._render()
+        self._prefetch_words()
         self.tab._update_status()
 
     def step(self, direction):
@@ -464,9 +483,12 @@ class Viewer:
 
     def _picture(self, key):
         """PhotoImage of the rendered page with this page's highlights mixed in."""
-        full = key + (marks.highlights(self.page.marks),)
+        # one band per line, spaces included, like a browser's selection
+        boxes = tuple((b, SELECT_COLOUR, SELECT_ALPHA)
+                      for b in pdf.line_boxes(self._selected()))
+        full = key + (marks.highlights(self.page.marks), boxes)
         if self.photo[0] != full:
-            data = marks.blend(self.cache[key], self.page.marks)
+            data = marks.blend(self.cache[key], self.page.marks, boxes)
             self.photo = (full, tk.PhotoImage(data=data, format="ppm"))
         return self.photo[1]
 
@@ -555,7 +577,7 @@ class Viewer:
             b.set_enabled(drawing and not marking)
         cursor = {"pointer": "fleur", "text": "xterm", "eraser": "X_cursor"}.get(name, "crosshair")
         self.canvas.configure(cursor=cursor)
-        hints = {"pointer": "Drag to move the page. Pick a tool to draw.",
+        hints = {"pointer": "Drag over text to select it; drag elsewhere to move the page.",
                  "highlight": "Drag over the text to highlight it.",
                  "text": "Click where the text goes.",
                  "eraser": "Click a drawing to remove it."}
@@ -579,7 +601,18 @@ class Viewer:
         if not self.shown or self.tab.busy():
             return
         if self.tool == "pointer":
-            self.canvas.scan_mark(e.x, e.y)
+            u, v = self._uv(e)
+            i = self._word_at(u, v)
+            if i is None:  # no text here: drag moves the page, a click clears
+                self.mode = "pan"
+                self.canvas.scan_mark(e.x, e.y)
+                self._set_selection(None)
+            else:
+                self.mode = "select"
+                if e.state & 0x1 and self.sel and self.sel[0] == self._key():
+                    self._set_selection((self.sel[1], i))  # Shift+click extends
+                else:
+                    self._set_selection((i, i))
             return
         u, v = self._uv(e)
         if self.tool == "eraser":
@@ -598,7 +631,13 @@ class Viewer:
 
     def _motion(self, e):
         if self.tool == "pointer" and self.shown:
-            self.canvas.scan_dragto(e.x, e.y, gain=1)
+            if self.mode == "pan":
+                self.canvas.scan_dragto(e.x, e.y, gain=1)
+            elif self.mode == "select" and self.sel:
+                j = self._word_near(*self._uv(e))
+                if j is not None:
+                    self._set_selection((self.sel[1], j))
+                self._autoscroll(e)
             return
         if not self.drag:
             return
@@ -614,6 +653,7 @@ class Viewer:
                    blended=False)
 
     def _release(self, e):
+        self.mode = None
         if not self.drag:
             return
         pts, self.drag = self.drag, None
@@ -638,11 +678,153 @@ class Viewer:
         self.refresh()
 
     def _hover(self, e):
+        if self.tool == "pointer" and self.shown and self.mode is None:
+            over = self._word_at(*self._uv(e)) is not None
+            self.canvas.configure(cursor="xterm" if over else "fleur")
         if self.tool == "eraser" and self.shown:
             u, v = self._uv(e)
             _, _, scale, _, _, w, h = self.shown
             over = marks.hit(self.page.marks, u, v, w, h, scale) is not None
             self.canvas.configure(cursor="X_cursor" if over else "arrow")
+
+    # ------------------------------------------------------------ selecting text
+
+    def _prefetch_words(self):
+        """Read the page's word positions in the background, ready for selecting."""
+        page, work, key = self.page, self.tab.work, self._key()
+        if key in self.words:
+            return
+
+        def run():
+            try:
+                found = pdf.words(page, work)
+            except pdf.PdfError:
+                found = []
+            self.words.setdefault(key, found)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _page_words(self):
+        key = self._key()
+        if key not in self.words:
+            try:
+                self.words[key] = pdf.words(self.page, self.tab.work)
+            except pdf.PdfError:
+                self.words[key] = []
+        return self.words[key]
+
+    def _word_at(self, u, v, pad=4):
+        """Index of the word under (u, v), a few pixels' slack, or None."""
+        if not self.shown:
+            return None
+        _, _, _, _, _, w, h = self.shown
+        pu, pv = pad / w, pad / h
+        for i, word in enumerate(self._page_words()):
+            u0, v0, u1, v1 = word[1]
+            if u0 - pu <= u <= u1 + pu and v0 - pv <= v <= v1 + pv:
+                return i
+        return None
+
+    def _word_near(self, u, v):
+        """The word nearest (u, v); being on the same line counts most."""
+        best, best_d = None, None
+        _, _, _, _, _, w, h = self.shown
+        for i, word in enumerate(self._page_words()):
+            u0, v0, u1, v1 = word[1]
+            dx = max(u0 - u, 0, u - u1) * w
+            dy = max(v0 - v, 0, v - v1) * h
+            d = dx + 4 * dy
+            if best_d is None or d < best_d:
+                best, best_d = i, d
+        return best
+
+    def _selected(self):
+        """The selected words on the page shown, in reading order."""
+        if not self.sel or not self.page or self.sel[0] != self._key():
+            return []
+        a, b = sorted(self.sel[1:])
+        return self._page_words()[a:b + 1]
+
+    def _set_selection(self, ends):
+        new = (self._key(),) + tuple(ends) if ends else None
+        if new == self.sel:
+            return
+        self.sel = new
+        if not self._sel_job:  # at most ~30 redraws a second while dragging
+            self._sel_job = self.root.after(30, self._redraw_selection)
+
+    def _redraw_selection(self):
+        self._sel_job = None
+        if self.shown and self.page:
+            self._render()
+        n = len(self._selected())
+        if n:
+            self.tab._update_status(f"{n} word{'s' if n != 1 else ''} selected   ·   "
+                                    "Ctrl+C copies   ·   right-click to copy or highlight")
+        else:
+            self.tab._update_status()
+
+    def _autoscroll(self, e):
+        h = self.canvas.winfo_height()
+        if e.y < 20:
+            self.canvas.yview_scroll(-1, "units")
+        elif e.y > h - 20:
+            self.canvas.yview_scroll(1, "units")
+
+    def select_word(self, e):
+        if self.tool != "pointer" or not self.shown:
+            return
+        i = self._word_at(*self._uv(e))
+        if i is not None:
+            self._set_selection((i, i))
+        return "break"
+
+    def select_all_text(self):
+        words = self._page_words()
+        if words:
+            self._set_selection((0, len(words) - 1))
+        elif self.page:
+            self.tab._update_status("This page has no text to select. Use OCR on a scan first.")
+        return "break"
+
+    def copy_selection(self):
+        chosen = self._selected()
+        if not chosen:
+            return self.copy_text()
+        text = pdf.selected_text(chosen)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.tab._update_status(f"Copied {len(chosen)} word{'s' if len(chosen) != 1 else ''}.")
+        return "break"
+
+    def highlight_selection(self):
+        chosen = self._selected()
+        if not chosen:
+            return
+        pad = 1.5 / max(1, self.shown[6])  # a hair above and below the letters
+        new = tuple(marks.Mark("highlight", ((u0, v0 - pad), (u1, v1 + pad)),
+                               self.colour["highlight"])
+                    for u0, v0, u1, v1 in pdf.line_boxes(chosen))
+        self.sel = None
+        self._commit(self.page.marks + new)
+
+    def _context_menu(self, e):
+        if self.tool != "pointer" or not self.shown:
+            return
+        i = self._word_at(*self._uv(e))
+        inside = i is not None and any(w is self._page_words()[i] for w in self._selected())
+        if i is not None and not inside:
+            self._set_selection((i, i))
+        has = bool(self._selected())
+        m = tk.Menu(self.root, tearoff=False, **theme.menu_options())
+        m.add_command(label="Copy", accelerator="Ctrl+C", command=self.copy_selection,
+                      state="normal" if has else "disabled")
+        m.add_command(label="Highlight", command=self.highlight_selection,
+                      state="normal" if has and not self.tab.busy() else "disabled")
+        m.add_separator()
+        m.add_command(label="Select all text on this page", accelerator="Ctrl+A",
+                      command=self.select_all_text)
+        m.add_command(label="Copy all text on this page", command=self.copy_text)
+        m.tk_popup(e.x_root, e.y_root)
 
     # ------------------------------------------------------------ text tool
 

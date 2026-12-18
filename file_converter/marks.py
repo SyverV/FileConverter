@@ -57,14 +57,16 @@ def _rgb(hex_colour):
     return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
-def blend(ppm, marks):
+def blend(ppm, marks, extra=()):
     """The page picture (PPM) with its highlights mixed in like highlighter ink.
 
     Tk cannot draw see-through colour, so highlights go into the picture itself,
     the same way the saved PDF mixes them (multiply, HIGHLIGHT_ALPHA).
+    extra: more ((u0, v0, u1, v1), colour, alpha) to mix in, e.g. a text selection.
     """
-    found = [m for m in marks if m.kind == "highlight"]
-    if not found:
+    boxes = [(box(m), m.colour, HIGHLIGHT_ALPHA) for m in marks if m.kind == "highlight"]
+    boxes += list(extra)
+    if not boxes:
         return ppm
     import re
     head = re.match(rb"P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+(\d+)\s", ppm)
@@ -72,10 +74,9 @@ def blend(ppm, marks):
         return ppm
     w, h, start = int(head.group(1)), int(head.group(2)), head.end()
     data = bytearray(ppm)
-    for m in found:
-        tables = [bytes(int(v * (1 - HIGHLIGHT_ALPHA + HIGHLIGHT_ALPHA * c)) for v in range(256))
-                  for c in _rgb(m.colour)]
-        u0, v0, u1, v1 = box(m)
+    for (u0, v0, u1, v1), colour, alpha in boxes:
+        tables = [bytes(int(v * (1 - alpha + alpha * c)) for v in range(256))
+                  for c in _rgb(colour)]
         x0, x1 = max(0, int(u0 * w)), min(w, int(round(u1 * w)))
         y0, y1 = max(0, int(v0 * h)), min(h, int(round(v1 * h)))
         if x1 <= x0:

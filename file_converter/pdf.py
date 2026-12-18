@@ -452,21 +452,50 @@ def render_page(page, work, dpi):
 
 
 def words(page, work):
-    """[(word, (u0, v0, u1, v1))] of the page's text, placed 0..1 on the page as shown."""
+    """[(word, (u0, v0, u1, v1), line)] of the page's text in reading order, placed
+    0..1 on the page as shown; line counts the text lines (for copying)."""
     path, n = display_file(page, work)
-    html = _run([_need("pdftotext"), "-bbox", "-enc", "UTF-8", "-f", str(n), "-l", str(n),
-                 path, "-"])
+    html = _run([_need("pdftotext"), "-bbox-layout", "-enc", "UTF-8", "-f", str(n),
+                 "-l", str(n), path, "-"])
     # Word positions are on the turned page, but <page width/height> is the
     # unturned size, so divide by the size as shown (checked at 0/90/180/270).
     pw, ph = page_size(page, work)
     result = []
-    for w in re.finditer(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" '
-                         r'yMax="([\d.-]+)">(.*?)</word>', html):
-        x0, y0, x1, y1 = (float(w.group(k)) for k in range(1, 5))
-        text = (w.group(5).replace("&lt;", "<").replace("&gt;", ">")
+    line = -1
+    for tag in re.finditer(r'<line |<word xMin="([\d.-]+)" yMin="([\d.-]+)" '
+                           r'xMax="([\d.-]+)" yMax="([\d.-]+)">(.*?)</word>', html):
+        if tag.group(0) == "<line ":
+            line += 1
+            continue
+        x0, y0, x1, y1 = (float(tag.group(k)) for k in range(1, 5))
+        text = (tag.group(5).replace("&lt;", "<").replace("&gt;", ">")
                 .replace("&quot;", '"').replace("&#39;", "'").replace("&amp;", "&"))
-        result.append((text, (x0 / pw, y0 / ph, x1 / pw, y1 / ph)))
+        result.append((text, (x0 / pw, y0 / ph, x1 / pw, y1 / ph), max(line, 0)))
     return result
+
+
+def selected_text(word_list):
+    """The words as text: spaces within a line, a new line between lines."""
+    out, last = [], None
+    for w in word_list:
+        line = w[2] if len(w) > 2 else 0
+        if last is not None:
+            out.append("\n" if line != last else " ")
+        out.append(w[0])
+        last = line
+    return "".join(out)
+
+
+def line_boxes(word_list):
+    """One box per text line covering its words (for highlighting a selection)."""
+    lines = {}
+    for w in word_list:
+        u0, v0, u1, v1 = w[1]
+        key = w[2] if len(w) > 2 else 0
+        b = lines.get(key)
+        lines[key] = (u0, v0, u1, v1) if b is None else (
+            min(b[0], u0), min(b[1], v0), max(b[2], u1), max(b[3], v1))
+    return list(lines.values())
 
 
 def page_text(page, work):
@@ -480,7 +509,7 @@ def find(word_list, query):
     q = query.casefold().split()
     if not q:
         return []
-    texts = [w.casefold() for w, _ in word_list]
+    texts = [w[0].casefold() for w in word_list]
     hits = []
     for i in range(len(texts) - len(q) + 1):
         if len(q) == 1:
@@ -489,7 +518,7 @@ def find(word_list, query):
             ok = (texts[i].endswith(q[0]) and texts[i + len(q) - 1].startswith(q[-1])
                   and all(texts[i + k] == q[k] for k in range(1, len(q) - 1)))
         if ok:
-            hits.append([b for _, b in word_list[i:i + len(q)]])
+            hits.append([w[1] for w in word_list[i:i + len(q)]])
     return hits
 
 

@@ -55,10 +55,17 @@ Opens in the same tab, like a PDF in a browser. **Pages** or Esc goes back.
 - Page arrows (and Page Up / Page Down) go round: past the last page to page 1
   and back. Type a page number in the box and press Enter to jump there.
 - Rotate this page.
+- **Select text** like in a browser: drag over words (the cursor turns into a
+  text cursor over text); double-click selects a word, Shift+click extends,
+  Ctrl+A selects the whole page, Esc clears. Ctrl+C or the copy button copies
+  (lines stay lines). Right-click: Copy, **Highlight** (highlighter exactly on
+  the selected words, line by line), select/copy all. Works on OCR'd scans too.
+  Dragging where there is no text moves the page; the middle button always does.
 - Zoom: − / + (Ctrl+wheel, Ctrl+plus/minus), **Width**, **Page** (Ctrl+0).
 - **Find** (Ctrl+F): finds text on all pages and boxes each match; Enter for the
   next, Shift+Enter for the previous. Works on OCR'd scans too: this is the way
-  to check OCR in the program. **Copy text** copies the page's text.
+  to check OCR in the program. The copy button copies the selected text, or the
+  whole page's text when nothing is selected.
 - **Draw** opens the drawing tools as a second line (closed again by Draw or by
   picking the pointer): highlight (drag over text), pen, line, arrow, box,
   circle, text (click, type, Enter), eraser (click a drawing). Colours, three

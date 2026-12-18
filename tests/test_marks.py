@@ -51,6 +51,13 @@ class MarkModelTests(unittest.TestCase):
         ops = marks.pdf_ops((t,), (0, 0, 595, 842), 0)
         self.assertIn(b"(Bj\xf8rn \\(\xc5lesund\\)) Tj", ops)
 
+    def test_selected_text_and_line_boxes(self):
+        words = [("PSU", (0.1, 0.1, 0.2, 0.12), 0), ("replaced", (0.21, 0.1, 0.4, 0.12), 0),
+                 ("Fan", (0.1, 0.15, 0.17, 0.17), 1), ("cleaned", (0.18, 0.15, 0.3, 0.17), 1)]
+        self.assertEqual(pdf.selected_text(words), "PSU replaced\nFan cleaned")
+        self.assertEqual(pdf.line_boxes(words), [(0.1, 0.1, 0.4, 0.12), (0.1, 0.15, 0.3, 0.17)])
+        self.assertEqual(pdf.selected_text([]), "")
+
     def test_find_words(self):
         words = [("Amplifier", (0, 0, 1, 1)), ("repaired,", (1, 0, 2, 1)),
                  ("fan", (2, 0, 3, 1))]
@@ -133,7 +140,7 @@ class SavedMarksTests(unittest.TestCase):
             w, h, px = pdf._ppm_parts(pdf.render_page(p, self.work, 36))
             dark = [(k % w, k // w) for k in range(w * h) if px[3 * k] < 100]
             xs, ys = [x / w for x, _ in dark], [y / h for _, y in dark]
-            (_, (u0, v0, u1, v1)), = pdf.words(p, self.work)
+            (_, (u0, v0, u1, v1), _), = pdf.words(p, self.work)
             self.assertAlmostEqual(u0, min(xs), delta=0.03)
             self.assertAlmostEqual(v0, min(ys), delta=0.03)
             self.assertAlmostEqual(u1, max(xs), delta=0.03)

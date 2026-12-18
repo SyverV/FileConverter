@@ -69,6 +69,37 @@ class ViewerTests(unittest.TestCase):
         self.assertFalse(self.v.column_box.winfo_ismapped())
         self.assertFalse(settings.load().get("viewer_column", True) and False)
 
+    def test_select_text_by_dragging_and_copy(self):
+        self.pump(1)
+        words = self.v._page_words()
+        self.assertEqual([w[0] for w in words], ["P1"])
+        (u0, v0, u1, v1) = words[0][1]
+        _, _, _, x0, y0, w, h = self.v.shown
+        c = self.v.canvas
+        ax = int(x0 + u0 * w + 2 - c.canvasx(0))
+        bx = int(x0 + u1 * w - 2 - c.canvasx(0))
+        y = int(y0 + (v0 + v1) / 2 * h - c.canvasy(0))
+        c.event_generate("<ButtonPress-1>", x=ax, y=y)
+        c.event_generate("<B1-Motion>", x=bx, y=y)
+        c.event_generate("<ButtonRelease-1>", x=bx, y=y)
+        self.pump(0.2)
+        self.assertEqual([x[0] for x in self.v._selected()], ["P1"])
+        self.v.copy_selection()
+        self.assertEqual(self.root.clipboard_get(), "P1")
+        self.v.highlight_selection()
+        self.assertEqual([m.kind for m in self.v.page.marks], ["highlight"])
+        self.assertEqual(self.v._selected(), [])
+
+    def test_drag_on_empty_paper_moves_not_selects(self):
+        self.pump(1)
+        _, _, _, x0, y0, w, h = self.v.shown
+        c = self.v.canvas
+        x, y = int(x0 + 0.5 * w - c.canvasx(0)), int(y0 + 0.8 * h - c.canvasy(0))
+        c.event_generate("<ButtonPress-1>", x=x, y=y)
+        c.event_generate("<B1-Motion>", x=x, y=y - 30)
+        c.event_generate("<ButtonRelease-1>", x=x, y=y - 30)
+        self.assertEqual(self.v._selected(), [])
+
     def test_draw_line_opens_and_pointer_closes_it(self):
         self.assertFalse(self.v.tools.winfo_ismapped())
         self.v.toggle_draw()
