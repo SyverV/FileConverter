@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+# made on each PC by Create Desktop Shortcut (holds this PC's paths)
+*.lnk
+# never commit converted or test media
+*.db
+*.zip
+*.bak
