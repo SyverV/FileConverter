@@ -21,17 +21,30 @@ CANVAS = {
     True: {"bg": "#1e1f22", "tile": "#2b2d31", "tile_line": "#3d4047",
            "sel_bg": "#3b2a63", "sel_line": "#a78bfa", "text": "#e3e5e8",
            "muted": "#9aa0a8", "empty": "#383b41", "marker": "#a78bfa",
-           "error": "#f87171", "done": "#4ade80"},
+           "error": "#f87171", "done": "#4ade80",
+           "bar": "#2b2d31", "bar_hover": "#383b41", "bar_pressed": "#43464d",
+           "bar_fg": "#e3e5e8", "bar_icon": "#c4b5fd", "bar_disabled": "#5c6067",
+           "bar_line": "#3d4047", "accent": "#6d28d9", "accent_hover": "#7c3aed",
+           "accent_pressed": "#5b21b6", "tip_bg": "#43464d", "tip_fg": "#ffffff"},
     False: {"bg": "#f3f4f6", "tile": "#ffffff", "tile_line": "#d1d5db",
             "sel_bg": "#ede9fe", "sel_line": "#7c3aed", "text": "#111827",
             "muted": "#4b5563", "empty": "#e5e7eb", "marker": "#7c3aed",
-            "error": "#b91c1c", "done": "#15803d"},
+            "error": "#b91c1c", "done": "#15803d",
+            "bar": "#ffffff", "bar_hover": "#ede9fe", "bar_pressed": "#ddd6fe",
+            "bar_fg": "#111827", "bar_icon": "#6d28d9", "bar_disabled": "#a1a1aa",
+            "bar_line": "#d1d5db", "accent": "#7c3aed", "accent_hover": "#6d28d9",
+            "accent_pressed": "#5b21b6", "tip_bg": "#111827", "tip_fg": "#ffffff"},
 }
 _dark_now = [True]
 
 
 def colours():
     return CANVAS[_dark_now[0]]
+
+
+def toggle_text():
+    """Text of the button that switches mode."""
+    return "Light mode" if _dark_now[0] else "Dark mode"
 
 
 def _title_bar(root, dark):

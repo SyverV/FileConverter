@@ -6,7 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, formats, pdf, theme, tools
+from . import APP_NAME, formats, pdf, theme, tools, widgets
 
 TILE_W, TILE_H = 178, 214
 IMG_BOX = 156
@@ -17,7 +17,7 @@ OPEN_TYPES = [("PDF files and pictures",
 
 
 class PdfTab:
-    def __init__(self, parent, root, saved, on_tools_changed=None):
+    def __init__(self, parent, root, saved, on_tools_changed=None, on_theme=None):
         self.root = root
         self.saved = saved
         self.frame = ttk.Frame(parent)
@@ -37,6 +37,7 @@ class PdfTab:
         self.press = None
         self.dragging = False
         self.on_tools_changed = on_tools_changed
+        self.on_theme = on_theme
         self._build()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
         self._poll_job = self.root.after(100, self._poll)
@@ -45,29 +46,28 @@ class PdfTab:
 
     def _build(self):
         f = self.frame
-        bar = ttk.Frame(f)
+        bar = self.toolbar = widgets.Toolbar(f)
         bar.pack(fill="x", padx=8, pady=(8, 4))
-        self.edit_buttons = []
-
-        def button(text, command, side="left", pad=(0, 6), style=None):
-            b = ttk.Button(bar, text=text, command=command, **({"style": style} if style else {}))
-            b.pack(side=side, padx=pad)
-            self.edit_buttons.append(b)
-            return b
-
-        button("Add PDFs or pictures…", self.ask_files)
-        button("↺ Rotate left", lambda: self.rotate(-90))
-        button("↻ Rotate right", lambda: self.rotate(90))
-        button("Delete", self.delete)
-        button("Undo", self.undo)
-        button("Make searchable (OCR)", self.ocr)
-        button("Clear", self.clear)
-        button("Save PDF…", self.save_all, side="right", pad=(6, 0), style="Accent.TButton")
-        button("Save selected…", self.save_selected, side="right", pad=(6, 0))
-
-        ttk.Label(f, text="Click a page to pick it (Ctrl or Shift for more), drag to move it, "
-                          "double-click to see it larger. Right-click for more.",
-                  style="Hint.TLabel").pack(fill="x", padx=8)
+        b = self.btn = {}
+        b["add"] = bar.button("add", "Add", self.ask_files,
+                              tip="Add PDFs or pictures (pictures become A4 pages)")
+        b["clear"] = bar.button("clear", "Close all", self.clear, tip="Remove all pages")
+        bar.line()
+        b["left"] = bar.button("rotate_left", "Left", lambda: self.rotate(-90),
+                               tip="Rotate the picked pages left (Ctrl+L)")
+        b["right"] = bar.button("rotate_right", "Right", lambda: self.rotate(90),
+                                tip="Rotate the picked pages right (Ctrl+R)")
+        b["delete"] = bar.button("delete", "Delete", self.delete,
+                                 tip="Delete the picked pages (Del)")
+        bar.line()
+        b["undo"] = bar.button("undo", "Undo", self.undo, tip="Undo the last change (Ctrl+Z)")
+        bar.line()
+        b["ocr"] = bar.button("search", "OCR", self.ocr,
+                              tip="Make scanned pages searchable (the picked ones, or all)")
+        b["save"] = bar.button("save", "Save PDF…", self.save_all, side="right", accent=True,
+                               tip="Save all pages as a PDF (Ctrl+S)")
+        b["save_part"] = bar.button("save_part", "Save picked…", self.save_selected,
+                                    side="right", tip="Save only the picked pages as a PDF")
 
         box = ttk.Frame(f)
         box.pack(fill="both", expand=True, padx=8, pady=4)
@@ -124,8 +124,14 @@ class PdfTab:
                           style="Warn.TLabel").pack(side="left")
                 ttk.Button(box, text="Install…", command=lambda n=name: self._install(n)).pack(
                     side="left", padx=(6, 0))
-        ttk.Button(self.tool_frame, text="Check again",
-                   command=self._check_all).pack(side="right")
+        if self.on_theme:
+            self.theme_btn = ttk.Button(self.tool_frame, text=theme.toggle_text(),
+                                        command=self.on_theme)
+            self.theme_btn.pack(side="right")
+        if any(not tools.find(n) for n in ("qpdf", "poppler", "tesseract")):
+            # Only useful after Install: finds the newly installed program.
+            ttk.Button(self.tool_frame, text="Check again",
+                       command=self._check_all).pack(side="right", padx=(0, 6))
 
     def _check_all(self):
         if self.on_tools_changed:
@@ -167,6 +173,9 @@ class PdfTab:
 
     def apply_theme(self):
         self.canvas.configure(background=theme.colours()["bg"])
+        self.toolbar.recolour()
+        if getattr(self, "theme_btn", None):
+            self.theme_btn.configure(text=theme.toggle_text())
         self.redraw()
 
     def redraw(self):
@@ -199,17 +208,36 @@ class PdfTab:
             if page.rotate:
                 c.create_text(x + TILE_W - 16, y + 12, anchor="e", text=f"↻{page.rotate}°",
                               font=("Segoe UI", 8), fill=col["sel_line"])
+        if not self.pages:
+            self._draw_empty(col)
         rows = (len(self.pages) + self._columns() - 1) // self._columns()
         c.configure(scrollregion=(0, 0, self._columns() * TILE_W + 8, rows * TILE_H + 8))
         self._update_status()
+        self._update_buttons()
+
+    def _draw_empty(self, col):
+        """What an empty grid shows: what to do, and a click opens the file dialog."""
+        c = self.canvas
+        w, h = max(c.winfo_width(), 300), max(c.winfo_height(), 200)
+        font = widgets.icon_font(self.root)
+        c.create_text(w / 2, h / 2 - 50, text=widgets.icon(self.root, "page"),
+                      font=(font, 40) if font else ("Segoe UI Symbol", 36), fill=col["muted"])
+        c.create_text(w / 2, h / 2 + 10, text="Click here or press Add to open PDFs or pictures",
+                      font=("Segoe UI", 12), fill=col["text"])
+        c.create_text(w / 2, h / 2 + 38, fill=col["muted"], font=("Segoe UI", 9),
+                      text="Several files are combined. Pictures become A4 pages. "
+                           "PDFs dropped on the File Converter icon open here.")
 
     def _update_status(self, text=None):
         if text is None:
             n = len(self.pages)
-            text = (f"{n} page{'s' if n != 1 else ''}" if n else
-                    "Add a PDF to start. Pictures become A4 pages.")
+            text = f"{n} page{'s' if n != 1 else ''}" if n else ""
             if self.selected:
                 text += f", {len(self.selected)} picked"
+            elif n:
+                text += ("   ·   Click a page to pick it, Ctrl or Shift for more   ·   "
+                         "drag to move   ·   double-click to see it larger   ·   "
+                         "right-click for more")
             if self.dirty:
                 text += " (not saved)"
         self.status.configure(text=text)
@@ -239,6 +267,9 @@ class PdfTab:
     def _press(self, e):
         self.canvas.focus_set()
         if self.busy():
+            return
+        if not self.pages:  # the empty grid's "click here"
+            self.root.after_idle(self.ask_files)
             return
         x, y = self._xy(e)
         i = self._index_at(x, y)
@@ -403,12 +434,23 @@ class PdfTab:
 
     def _start(self, target, *args, cancel=False):
         self.stop = False
-        for b in self.edit_buttons:
-            b.configure(state="disabled")
         self.cancel_btn.configure(state="normal" if cancel else "disabled")
         self.progress.configure(value=0)
         self.job = threading.Thread(target=self._guard, args=(target,) + args, daemon=True)
         self.job.start()
+        self._update_buttons()
+
+    def _update_buttons(self):
+        """Grey out what can't be done now."""
+        free = not self.busy()
+        pages, picked = bool(self.pages), bool(self.selected)
+        b = self.btn
+        b["add"].set_enabled(free)
+        for key in ("clear", "ocr", "save"):
+            b[key].set_enabled(free and pages)
+        for key in ("left", "right", "delete", "save_part"):
+            b[key].set_enabled(free and picked)
+        b["undo"].set_enabled(free and bool(self.history))
 
     def _guard(self, target, *args):
         try:
@@ -469,8 +511,7 @@ class PdfTab:
                 elif kind == "done":
                     self._final = ev[1]
                 elif kind == "idle":
-                    for b in self.edit_buttons:
-                        b.configure(state="normal")
+                    self.job = None  # its last step; the thread is ending
                     self.cancel_btn.configure(state="disabled")
                     self.progress.configure(value=0)
                     changed = True

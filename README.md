@@ -8,17 +8,20 @@ A simple Windows program with two tabs:
   rotate, delete, combine several PDFs, add pictures as A4 pages, make scanned
   pages searchable (OCR, Norwegian + English), save all or only the picked pages.
 
-Works offline. Dark mode by default; the button at the bottom right switches
-to light mode (remembered).
+Works offline. Dark mode by default; the Light mode / Dark mode button at the
+bottom right of each tab switches (remembered).
 
 ## PDF pages
 
 - Click a page to pick it; Ctrl+click and Shift+click pick more; Ctrl+A picks all.
 - Drag picked pages to move them (a violet line shows where they land).
-- Rotate left/right (Ctrl+L / Ctrl+R), Delete, Undo (Ctrl+Z, 50 steps).
+- The toolbar: Add, Close all | Left, Right (rotate; Ctrl+L / Ctrl+R), Delete |
+  Undo (Ctrl+Z, 50 steps) | OCR, and Save picked… / Save PDF… on the right.
+  Buttons that can't act right now are greyed out (Rotate and Delete need
+  picked pages); resting the mouse on one shows what it does.
   Right-click for Rotate 180°, Move to start/end and the rest.
 - Double-click a page to see it larger.
-- **Save PDF…** writes all pages, **Save selected…** only the picked ones (to
+- **Save PDF…** writes all pages, **Save picked…** only the picked ones (to
   split a PDF). Saving over the file you opened is safe: the program works on
   copies in a temporary folder.
 - Pages are copied by qpdf without being redrawn, so text, quality and links
@@ -57,8 +60,8 @@ Tesseract (OCR). Tesseract's Norwegian language file is kept in
 
 All helper programs are free. If one is missing, the window shows an
 **Install…** button that opens a console running `winget install` for it (for
-Tesseract it also downloads the Norwegian language); press **Check again** when
-it has finished. They are found even before Windows updates the PATH.
+Tesseract it also downloads the Norwegian language); press **Check again** (shown
+only while something is missing) when it has finished. They are found even before Windows updates the PATH.
 
 ## Rules it follows
 
@@ -90,6 +93,8 @@ Settings (last format and folder, window size and position, dark mode) are kept 
   pictures (pdftoppm), pictures to A4 PDF, OCR (Tesseract). No window code.
 - `file_converter/pdf_tab.py`: the PDF pages tab (page grid, drag and drop)
 - `file_converter/theme.py`: dark and light mode (adapted from NetFinder)
+- `file_converter/widgets.py`: the flat toolbar with icon buttons (Windows'
+  Segoe Fluent Icons font) and tooltips
 - `file_converter/window_state.py`: remembers window size, position, maximised
   (ported from NetFinder)
 - `tools/make_icon.ps1`: builds `icon.ico` (violet tile, two arrows)

@@ -43,18 +43,12 @@ class App:
         self.dark = bool(self.saved.get("dark", True))  # dark by default, as NetFinder
         theme.apply(root, self.dark)
 
-        bar = ttk.Frame(root, padding=(10, 0, 10, 6))
-        bar.pack(side="bottom", fill="x")
-        ttk.Label(bar, text=f"{APP_NAME} {VERSION}", style="Hint.TLabel").pack(side="left")
-        self.theme_btn = ttk.Button(bar, text="Light mode" if self.dark else "Dark mode",
-                                    command=self.toggle_theme)
-        self.theme_btn.pack(side="right")
-
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=4, pady=4)
         self.convert_frame = ttk.Frame(self.tabs)
         self.tabs.add(self.convert_frame, text="  Convert files  ")
-        self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools)
+        self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools,
+                          on_theme=self.toggle_theme)
         self.tabs.add(self.pdf.frame, text="  PDF pages  ")
 
         self._build()
@@ -161,7 +155,7 @@ class App:
         self.saved["dark"] = self.dark
         settings.save(self.saved)
         theme.apply(self.root, self.dark)
-        self.theme_btn.configure(text="Light mode" if self.dark else "Dark mode")
+        self.theme_btn.configure(text=theme.toggle_text())
         self._tag_colours()
         self.pdf.apply_theme()
 
@@ -181,7 +175,13 @@ class App:
                           style="Warn.TLabel").pack(side="left")
                 ttk.Button(box, text="Install…",
                            command=lambda n=name: self.install(n)).pack(side="left", padx=(6, 0))
-        ttk.Button(self.tool_frame, text="Check again", command=self.check_tools).pack(side="right")
+        self.theme_btn = ttk.Button(self.tool_frame, text=theme.toggle_text(),
+                                    command=self.toggle_theme)
+        self.theme_btn.pack(side="right")
+        if any(not tools.find(n) for n in ("ffmpeg", "pandoc")):
+            # Only useful after Install: finds the newly installed program.
+            ttk.Button(self.tool_frame, text="Check again",
+                       command=self.check_tools).pack(side="right", padx=(0, 6))
         self.refresh_rows()
         self.pdf.check_tools()
 
