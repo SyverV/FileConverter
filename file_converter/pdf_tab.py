@@ -189,7 +189,7 @@ class PdfTab:
     # ------------------------------------------------------------ viewer
 
     def viewing(self):
-        return self.viewer is not None and self.viewer.frame.winfo_ismapped()
+        return self.viewer is not None and self.viewer.frame.winfo_manager() == "pack"
 
     def open_viewer(self, index, search=False):
         if not self.pages:
@@ -197,6 +197,10 @@ class PdfTab:
         if self.viewer is None:
             from .viewer import Viewer
             self.viewer = Viewer(self)
+        try:
+            self.frame.master.select(self.frame)  # the PDF tab, if another is in front
+        except (AttributeError, tk.TclError):
+            pass
         self.grid_area.pack_forget()
         self.viewer.frame.pack(fill="both", expand=True, before=self.act)
         self.root.update_idletasks()
@@ -224,6 +228,25 @@ class PdfTab:
             if not top <= y <= bottom - TILE_H:
                 self.canvas.yview_moveto(max(0, (y - 8) / total))
 
+    def draw_thumb(self, c, page, cx, cy):
+        """The page's small picture (with its drawings) centred at (cx, cy).
+
+        Used by the grid and by the viewer's page column.
+        """
+        col = theme.colours()
+        photo = self._photo(page)
+        if photo:
+            c.create_image(cx, cy, image=photo)
+            if page.marks:
+                iw, ih = photo.width(), photo.height()
+                size = pdf._size_cache.get((page.src, page.number, page.rotate))
+                pts = size[0] if size else (595 if iw <= ih else 842)
+                marks.draw(c, page.marks, cx - iw / 2, cy - ih / 2, iw, ih, iw / pts)
+        else:
+            c.create_rectangle(cx - 50, cy - 70, cx + 50, cy + 70, fill=col["empty"],
+                               outline=col["tile_line"])
+            c.create_text(cx, cy, text="…", fill=col["muted"])
+
     def redraw(self):
         c = self.canvas
         col = theme.colours()
@@ -236,18 +259,7 @@ class PdfTab:
                                outline=col["sel_line"] if sel else col["tile_line"],
                                width=3 if sel else 1)
             cx, cy = x + (TILE_W - 8) / 2, y + 6 + IMG_BOX / 2
-            photo = self._photo(page)
-            if photo:
-                c.create_image(cx, cy, image=photo)
-                if page.marks:
-                    iw, ih = photo.width(), photo.height()
-                    size = pdf._size_cache.get((page.src, page.number, page.rotate))
-                    pts = size[0] if size else (595 if iw <= ih else 842)
-                    marks.draw(c, page.marks, cx - iw / 2, cy - ih / 2, iw, ih, iw / pts)
-            else:
-                c.create_rectangle(cx - 50, cy - 70, cx + 50, cy + 70, fill=col["empty"],
-                                   outline=col["tile_line"])
-                c.create_text(cx, cy, text="…", fill=col["muted"])
+            self.draw_thumb(c, page, cx, cy)
             where = f"p. {page.orig or page.number}" + (" · OCR" if page.ocr else "")
             name = page.name if len(page.name) <= 26 else page.name[:24] + "…"
             c.create_text(x + 8, y + TILE_H - 34, anchor="w", text=str(i + 1),
@@ -581,6 +593,8 @@ class PdfTab:
             self.viewer.refresh()
         if changed:
             self.redraw()
+            if self.viewing():
+                self.viewer.draw_column()
             final = getattr(self, "_final", None)
             if final and not self.busy():
                 self._update_status(final)
@@ -722,5 +736,7 @@ class PdfTab:
 
     def close(self):
         self.root.after_cancel(self._poll_job)
+        if self.viewer:
+            self.viewer.shutdown()
         if self.work:
             shutil.rmtree(self.work, ignore_errors=True)

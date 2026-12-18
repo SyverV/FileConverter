@@ -12,6 +12,7 @@ from tkinter import ttk
 from . import marks, pdf, theme, widgets
 
 MARGIN = 20
+COL_W, COL_H = 186, 196  # the page column on the left: width, height per page
 ZOOM_STEPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400]
 PX_PER_PT_100 = 96 / 72  # 100 % = the paper's real size on a normal screen
 SIZES = {"S": (1.0, 10), "M": (2.5, 14), "L": (5.0, 22)}  # line width pt, text pt
@@ -23,6 +24,16 @@ TOOLS = [("pointer", "Move the page (drag), scroll, Ctrl+wheel zooms"),
          ("line", "Line"), ("arrow", "Arrow"), ("rect", "Box"), ("ellipse", "Circle"),
          ("text", "Text: click where it goes, type, press Enter"),
          ("eraser", "Eraser: click a drawing to remove it")]
+
+
+def _packed_width(frame):
+    """Width the packed children of a frame need, padding included."""
+    import re
+    total = 0
+    for w in frame.pack_slaves():
+        pad = [int(n) for n in re.findall(r"\d+", str(w.pack_info().get("padx", 0)))]
+        total += w.winfo_reqwidth() + (pad[0] * 2 if len(pad) == 1 else sum(pad))
+    return total
 
 
 class Viewer:
@@ -46,6 +57,9 @@ class Viewer:
         self.hits = []               # [(page index, [box, ...]), ...]
         self.hit_now = -1
         self._resize_job = None
+        self._render_job = None
+        self.draw_shown = False
+        self.column_shown = bool(tab.saved.get("viewer_column", True))
         self._build()
 
     # ------------------------------------------------------------ layout
@@ -56,46 +70,56 @@ class Viewer:
         top.pack(fill="x", padx=8, pady=(8, 0))
         b = self.btn = {}
         b["back"] = top.button("back", "Pages", self.close, tip="Back to all pages (Esc)")
+        b["column"] = top.button("column", "", self.toggle_column,
+                                 tip="Show or hide the page column on the left")
         top.line()
-        b["prev"] = top.button("prev", "", lambda: self.go(self.index - 1),
-                               tip="Previous page (Page Up)")
-        self.page_label = top.label(width=8)
-        b["next"] = top.button("next", "", lambda: self.go(self.index + 1),
-                               tip="Next page (Page Down)")
+        b["prev"] = top.button("prev", "", lambda: self.step(-1),
+                               tip="Previous page (Page Up); from page 1 to the last")
+        self.page_box = ttk.Entry(top, width=4, justify="center")
+        self.page_box.pack(side="left", padx=(2, 0), pady=6)
+        self.page_box.bind("<Return>", self._typed_page)
+        self.page_box.bind("<FocusIn>", lambda e: self.page_box.select_range(0, "end"))
+        self.page_label = top.label(width=5)
+        b["next"] = top.button("next", "", lambda: self.step(1),
+                               tip="Next page (Page Down); from the last page to 1")
         top.line()
         b["zoom_out"] = top.button("zoom_out", "", lambda: self.step_zoom(-1),
                                    tip="Zoom out (Ctrl+minus, Ctrl+wheel)")
         self.zoom_label = top.label(width=6)
         b["zoom_in"] = top.button("zoom_in", "", lambda: self.step_zoom(1),
                                   tip="Zoom in (Ctrl+plus, Ctrl+wheel)")
-        b["fit_width"] = top.button("fit_width", "Width", lambda: self.set_zoom("width"),
+        b["fit_width"] = top.button("fit_width", "", lambda: self.set_zoom("width"),
                                     tip="Fit the page's width")
-        b["fit_page"] = top.button("fit_page", "Page", lambda: self.set_zoom("page"),
+        b["fit_page"] = top.button("fit_page", "", lambda: self.set_zoom("page"),
                                    tip="Show the whole page (Ctrl+0)")
-        top.line()
+        self.rotate_line = top.line()
         b["left"] = top.button("rotate_left", "", lambda: self.rotate(-90),
                                tip="Rotate this page left")
         b["right"] = top.button("rotate_right", "", lambda: self.rotate(90),
                                 tip="Rotate this page right")
-        b["copy"] = top.button("copy", "Copy text", self.copy_text, side="right",
+        top.line()
+        b["draw"] = top.button("pen", "Draw", self.toggle_draw,
+                               tip="Show the drawing tools: highlight, pen, shapes, text")
+        b["copy"] = top.button("copy", "", self.copy_text, side="right",
                                tip="Copy this page's text (also OCR text) to the clipboard")
         top.line(side="right")
         b["down"] = top.button("down", "", lambda: self.next_hit(1), side="right",
                                tip="Next match (Enter)")
         b["up"] = top.button("up", "", lambda: self.next_hit(-1), side="right",
                              tip="Previous match (Shift+Enter)")
-        self.hit_label = top.label(width=9, side="right")
-        self.search = ttk.Entry(top, width=22)
+        self.hit_label = top.label(side="right")  # "3 of 12", as wide as needed
+        self.search = ttk.Entry(top, width=18)
         self.search.pack(side="right", padx=(4, 2), pady=6)
         top.label("\ue721" if widgets.icon_font(self.root) else "Find", side="right")
         if widgets.icon_font(self.root):
             top.labels[-1].configure(font=(widgets.icon_font(self.root), 11))
+        top.bind("<Configure>", lambda e: self.root.after_idle(self._fit_top))
         self.search.bind("<Return>", lambda e: self.next_hit(1))
         self.search.bind("<Shift-Return>", lambda e: self.next_hit(-1))
         self.search.bind("<Escape>", lambda e: (self.canvas.focus_set(), "break")[1])
 
+        # The drawing tools: a second line that opens under the first (Draw button).
         tools = self.tools = widgets.Toolbar(self.frame)
-        tools.pack(fill="x", padx=8, pady=(4, 4))
         self.tool_btn = {}
         for name, tip in TOOLS:
             self.tool_btn[name] = tools.button(name, "", lambda n=name: self.set_tool(n),
@@ -120,8 +144,22 @@ class Viewer:
                                       tip="Remove all drawings and highlights on this page")
         self.hint = tools.label("", side="right")
 
-        box = ttk.Frame(self.frame)
-        box.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        box = self.box = ttk.Frame(self.frame)
+        box.pack(fill="both", expand=True, padx=8, pady=(4, 4))
+        # Page column on the left (like a browser's PDF viewer): click to go there.
+        self.column_box = ttk.Frame(box)
+        self.column = tk.Canvas(self.column_box, width=COL_W, highlightthickness=0,
+                                background=theme.colours()["bar"])
+        col_bar = ttk.Scrollbar(self.column_box, orient="vertical",
+                                command=self.column.yview)
+        self.column.configure(yscrollcommand=col_bar.set)
+        self.column.pack(side="left", fill="y")
+        col_bar.pack(side="left", fill="y")
+        self.column.bind("<Button-1>", self._column_click)
+        self.column.bind("<MouseWheel>",
+                         lambda e: self.column.yview_scroll(-1 * (e.delta // 120), "units"))
+        if self.column_shown:
+            self.column_box.pack(side="left", fill="y", padx=(0, 6))
         self.canvas = tk.Canvas(box, highlightthickness=0, takefocus=True,
                                 background=theme.colours()["bg"])
         ys = ttk.Scrollbar(box, orient="vertical", command=self.canvas.yview)
@@ -142,25 +180,29 @@ class Viewer:
         c.bind("<Motion>", self._hover)
         for widget in (c, self.frame):
             widget.bind("<Escape>", lambda e: self.close())
-            widget.bind("<Prior>", lambda e: self.go(self.index - 1))
-            widget.bind("<Next>", lambda e: self.go(self.index + 1))
+            widget.bind("<Prior>", lambda e: self.step(-1))
+            widget.bind("<Next>", lambda e: self.step(1))
             widget.bind("<Control-plus>", lambda e: self.step_zoom(1))
             widget.bind("<Control-equal>", lambda e: self.step_zoom(1))
             widget.bind("<Control-minus>", lambda e: self.step_zoom(-1))
             widget.bind("<Control-Key-0>", lambda e: self.set_zoom("page"))
             widget.bind("<Control-z>", lambda e: self.undo())
             widget.bind("<Control-f>", lambda e: self.focus_search())
-        c.bind("<Left>", lambda e: self.go(self.index - 1))
-        c.bind("<Right>", lambda e: self.go(self.index + 1))
+        c.bind("<Left>", lambda e: self.step(-1))
+        c.bind("<Right>", lambda e: self.step(1))
         c.bind("<Up>", lambda e: c.yview_scroll(-1, "units"))
         c.bind("<Down>", lambda e: c.yview_scroll(1, "units"))
         self.set_tool("pointer")
         self.set_size("M")
+        self.btn["column"].set_active(self.column_shown)
+        if self.tab.saved.get("viewer_draw"):
+            self.toggle_draw()
 
     def apply_theme(self):
         self.canvas.configure(background=theme.colours()["bg"])
         self.top.recolour()
         self.tools.recolour()
+        self.draw_column()
         self.redraw()
 
     # ------------------------------------------------------------ open / close
@@ -170,6 +212,15 @@ class Viewer:
         self.shown = None
         self.refresh()
         self.canvas.focus_set()
+
+    def shutdown(self):
+        """The window is closing: stop waiting for pictures."""
+        for job in (self._render_job, self._resize_job):
+            if job:
+                try:
+                    self.root.after_cancel(job)
+                except tk.TclError:
+                    pass
 
     def close(self):
         self._cancel_text()
@@ -186,9 +237,12 @@ class Viewer:
             return
         self.index = max(0, min(self.index, len(self.tab.pages) - 1))
         n = len(self.tab.pages)
-        self.page_label.configure(text=f"{self.index + 1} / {n}")
-        self.btn["prev"].set_enabled(self.index > 0)
-        self.btn["next"].set_enabled(self.index < n - 1)
+        self.page_box.delete(0, "end")
+        self.page_box.insert(0, str(self.index + 1))
+        self.page_label.configure(text=f"/ {n}")
+        self.btn["prev"].set_enabled(n > 1)  # they wrap around, so only one page stops them
+        self.btn["next"].set_enabled(n > 1)
+        self.draw_column()
         self.undo_btn.set_enabled(bool(self.tab.history) and not self.tab.busy())
         self.clear_btn.set_enabled(bool(self.page.marks) and not self.tab.busy())
         free = not self.tab.busy()
@@ -196,6 +250,124 @@ class Viewer:
             self.btn[key].set_enabled(free)
         self._render()
         self.tab._update_status()
+
+    def step(self, direction):
+        """Next or previous page, wrapping around at the ends."""
+        n = len(self.tab.pages)
+        if n:
+            self.go((self.index + direction) % n)
+        return "break"
+
+    def _typed_page(self, e=None):
+        try:
+            n = int(self.page_box.get().strip())
+        except ValueError:
+            n = self.index + 1
+        self.go(max(1, min(n, len(self.tab.pages))) - 1)
+        self.refresh()
+        self.canvas.focus_set()
+        return "break"
+
+    # ------------------------------------------------------------ page column
+
+    def _fit_top(self):
+        """Shrink the top line step by step when the window is too narrow for it."""
+        top, b = self.top, self.btn
+        optional = [  # (widget, how it is packed), in the order they come back
+            (b["fit_width"], {"side": "left", "padx": 2, "pady": 3, "before": b["fit_page"]}),
+            (self.rotate_line, {"side": "left", "fill": "y", "padx": 6, "pady": 7,
+                                "after": b["fit_page"]}),
+            (b["left"], {"side": "left", "padx": 2, "pady": 3, "after": self.rotate_line}),
+            (b["right"], {"side": "left", "padx": 2, "pady": 3, "after": b["left"]}),
+            (b["up"], {"side": "right", "padx": 2, "pady": 3, "before": self.hit_label}),
+            (b["down"], {"side": "right", "padx": 2, "pady": 3, "before": b["up"]}),
+        ]
+        steps = [
+            lambda: ([b[k].set_compact(True) for k in ("back", "draw")],
+                     self.search.configure(width=11)),
+            lambda: [w.pack_forget() for w, _ in optional[:4]],
+            lambda: [w.pack_forget() for w, _ in optional[4:]],
+        ]
+        # back to full size first
+        for k in ("back", "draw"):
+            b[k].set_compact(False)
+        self.search.configure(width=18)
+        for w, how in optional:
+            if not w.winfo_ismapped():
+                w.pack(**how)
+        for step in steps:
+            top.update_idletasks()
+            if _packed_width(top) <= top.winfo_width():
+                break
+            step()
+
+    def toggle_draw(self):
+        """Open or close the drawing tools line; closing goes back to the pointer."""
+        if self.draw_shown:
+            self.set_tool("pointer")  # closes the line
+        else:
+            self.tools.pack(fill="x", padx=8, pady=(4, 0), before=self.box)
+            self._draw_line_changed(True)
+
+    def _close_draw(self):
+        if self.draw_shown:
+            self.tools.pack_forget()
+            self._draw_line_changed(False)
+
+    def _draw_line_changed(self, shown):
+        self.draw_shown = shown
+        self.tab.saved["viewer_draw"] = shown
+        self.btn["draw"].set_active(shown)
+        if self.zoom in ("page", "width"):
+            self.root.after(50, self._render)
+
+    def toggle_column(self):
+        shown = self.column_shown
+        if shown:
+            self.column_box.pack_forget()
+        else:
+            self.column_box.pack(side="left", fill="y", padx=(0, 6), before=self.canvas)
+        self.column_shown = not shown
+        self.tab.saved["viewer_column"] = not shown
+        self.btn["column"].set_active(not shown)
+        self.draw_column()
+        if self.zoom in ("page", "width"):
+            self.root.after(50, self._render)
+
+    def draw_column(self):
+        c = self.column
+        if not self.column_shown:
+            return
+        col = theme.colours()
+        c.configure(background=col["bar"])
+        c.delete("all")
+        for i, page in enumerate(self.tab.pages):
+            top = i * COL_H
+            if i == self.index:
+                c.create_rectangle(6, top + 4, COL_W - 6, top + COL_H - 4, fill=col["sel_bg"],
+                                   outline=col["sel_line"], width=2)
+            self.tab.draw_thumb(c, page, COL_W / 2, top + 10 + 78)
+            c.create_text(COL_W / 2, top + COL_H - 16, text=str(i + 1),
+                          font=("Segoe UI", 9, "bold" if i == self.index else "normal"),
+                          fill=col["text"] if i == self.index else col["muted"])
+        c.configure(scrollregion=(0, 0, COL_W, len(self.tab.pages) * COL_H))
+        self._column_follow()
+
+    def _column_follow(self):
+        """Scroll the column so the current page is in view."""
+        total = len(self.tab.pages) * COL_H
+        if not total:
+            return
+        top, bottom = (v * total for v in self.column.yview())
+        y0, y1 = self.index * COL_H, (self.index + 1) * COL_H
+        if y0 < top or y1 > bottom:
+            self.column.yview_moveto(max(0, (y0 - (bottom - top - COL_H) / 2) / total))
+
+    def _column_click(self, e):
+        i = int(self.column.canvasy(e.y) // COL_H)
+        if 0 <= i < len(self.tab.pages):
+            self.go(i)
+        self.canvas.focus_set()
 
     def go(self, index):
         if 0 <= index < len(self.tab.pages) and index != self.index:
@@ -264,14 +436,18 @@ class Viewer:
                 data = e
             self.renders.put((key, data, scale))
         threading.Thread(target=run, daemon=True).start()
-        self.root.after(30, self._poll_render)
+        if self._render_job is None:  # one waiting loop is enough
+            self._render_job = self.root.after(30, self._poll_render)
 
     def _poll_render(self):
         try:
             key, data, scale = self.renders.get_nowait()
         except queue.Empty:
-            self.root.after(30, self._poll_render)
+            self._render_job = self.root.after(30, self._poll_render)
             return
+        # more pictures on the way (zoomed again quickly): keep waiting for them
+        self._render_job = (self.root.after(30, self._poll_render)
+                            if self.pending else None)
         if self.pending == key:
             self.pending = None
         if isinstance(data, Exception):
@@ -360,6 +536,8 @@ class Viewer:
     def set_tool(self, name):
         self._cancel_text()
         self.tool = name
+        if name == "pointer":  # back to the pointer: the drawing line closes
+            self._close_draw()
         for n, b in self.tool_btn.items():
             b.set_active(n == name)
         marking = name == "highlight"

@@ -49,14 +49,22 @@ start files offer to install it.
 
 Opens in the same tab, like a PDF in a browser. **Pages** or Esc goes back.
 
-- Page Up / Page Down (or the arrows) for the next page; rotate this page.
+- A column of page pictures on the left: click one to go there; the current
+  page is marked and kept in view. The button beside **Pages** hides or shows
+  it (remembered).
+- Page arrows (and Page Up / Page Down) go round: past the last page to page 1
+  and back. Type a page number in the box and press Enter to jump there.
+- Rotate this page.
 - Zoom: − / + (Ctrl+wheel, Ctrl+plus/minus), **Width**, **Page** (Ctrl+0).
 - **Find** (Ctrl+F): finds text on all pages and boxes each match; Enter for the
   next, Shift+Enter for the previous. Works on OCR'd scans too: this is the way
   to check OCR in the program. **Copy text** copies the page's text.
-- Drawing tools: highlight (drag over text), pen, line, arrow, box, circle,
-  text (click, type, Enter), eraser (click a drawing). Colours, three sizes
-  (S, M, L), Undo (Ctrl+Z, shared with the page edits), Clear page.
+- **Draw** opens the drawing tools as a second line (closed again by Draw or by
+  picking the pointer): highlight (drag over text), pen, line, arrow, box,
+  circle, text (click, type, Enter), eraser (click a drawing). Colours, three
+  sizes (S, M, L), Undo (Ctrl+Z, shared with the page edits), Clear page.
+- In a narrow window the top line shrinks: icons without words first, then the
+  rotate and fit-width buttons, then the match arrows (Enter still works).
 - Drawings are saved into the PDF when you save (laid over the page with qpdf
   --overlay; text as real, searchable text). Turning a page turns its drawings.
   Highlights are mixed like highlighter ink (multiply), in the viewer and the PDF.

@@ -38,6 +38,7 @@ ICONS = {
     "up": ("\ue70e", "˄"),
     "down": ("\ue70d", "˅"),
     "dot": ("\ue915", "•"),
+    "column": ("\ue8a0", "▤"),
 }
 _icon_font = []
 
@@ -94,6 +95,7 @@ class Toolbar(tk.Frame):
         sep = tk.Frame(self, width=1, bg=theme.colours()["bar_line"])
         sep.pack(side=side, fill="y", padx=6, pady=7)
         self.lines.append(sep)
+        return sep
 
     def recolour(self):
         c = theme.colours()
@@ -144,6 +146,17 @@ class ToolButton(tk.Frame):
             self.enabled = enabled
             self.configure(cursor="hand2" if enabled else "")
             self.recolour()
+
+    def set_compact(self, compact):
+        """Icon only (when the toolbar is short of room), or icon and text."""
+        if not self.text.cget("text"):
+            return
+        if compact and self.text.winfo_ismapped():
+            self.text.pack_forget()
+            self.icon.pack_configure(padx=8)
+        elif not compact and not self.text.winfo_ismapped():
+            self.icon.pack_configure(padx=(8, 4))
+            self.text.pack(side="left", padx=(0, 10), pady=4)
 
     def set_active(self, active):
         """Shown as pressed: the chosen drawing tool."""
