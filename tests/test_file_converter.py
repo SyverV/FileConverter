@@ -94,6 +94,15 @@ class FfmpegArgTests(unittest.TestCase):
         self.assertIn(convert.EVEN_SIZE, args)
         self.assertIn("yuv420p", args)
 
+    def test_webm_from_gif_palette(self):
+        """VP9 refused GIF's palette colours (found with real ffmpeg 9.1)."""
+        self.assertIn("yuv420p", convert.ffmpeg_args("webm", "image", "gif"))
+
+    def test_ico_from_grey_picture(self):
+        """The ico writer refused grey / black-and-white pictures (pgm, pbm)."""
+        args = convert.ffmpeg_args("ico", "image", "pgm")
+        self.assertTrue(args[args.index("-vf") + 1].endswith("format=bgra"))
+
     def test_unknown_target(self):
         with self.assertRaises(convert.ConvertError):
             convert.ffmpeg_args("xyz", "video", "mp4")

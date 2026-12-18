@@ -97,7 +97,7 @@ def ffmpeg_args(target, kind, src_ext="", deep_audio=False):
             args += ["-c:v", "libwebp", "-quality", "90"]
         elif target == "ico":
             args += ["-vf", "scale='min(256,iw)':'min(256,ih)':"
-                            "force_original_aspect_ratio=decrease"]
+                            "force_original_aspect_ratio=decrease,format=bgra"]
         elif target == "gif":
             args += ["-vf", "split[a][b];[a]palettegen[p];[b][p]paletteuse"]
         return args
@@ -111,6 +111,7 @@ def ffmpeg_args(target, kind, src_ext="", deep_audio=False):
         "mov": h264 + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
         "mkv": h264 + ["-c:a", "aac", "-b:a", "192k"],
         "webm": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
+                 "-pix_fmt", "yuv420p",
                  "-c:a", "libopus", "-b:a", "128k"],
         "avi": ["-c:v", "mpeg4", "-q:v", "3", "-c:a", "libmp3lame", "-q:a", "2"],
         "wmv": ["-c:v", "wmv2", "-b:v", "6M", "-c:a", "wmav2", "-b:a", "192k"],
