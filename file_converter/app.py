@@ -47,9 +47,11 @@ class App:
         self.tabs.pack(fill="both", expand=True, padx=4, pady=4)
         self.convert_frame = ttk.Frame(self.tabs)
         self.tabs.add(self.convert_frame, text="  Convert files  ")
-        self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools,
-                          on_theme=self.toggle_theme)
+        self.pdf = PdfTab(self.tabs, root, self.saved, on_tools_changed=self.check_tools)
         self.tabs.add(self.pdf.frame, text="  PDF pages  ")
+        # Light/Dark mode: top right, on the tabs' row, so it is always there.
+        self.theme_btn = ttk.Button(root, text=theme.toggle_text(), command=self.toggle_theme)
+        self.theme_btn.place(relx=1.0, x=-8, y=4, anchor="ne")
 
         self._build()
         files = list(files)
@@ -136,9 +138,9 @@ class App:
         self.status = ttk.Label(root, text="Add the files you want to convert.")
         self.status.pack(fill="x", padx=8)
 
-        ttk.Separator(root).pack(fill="x", padx=8, pady=(6, 2))
+        ttk.Frame(root, height=6).pack(fill="x")
+        self.tool_sep = ttk.Separator(root)
         self.tool_frame = ttk.Frame(root)
-        self.tool_frame.pack(fill="x", padx=8, pady=(0, 8))
 
     def _folder_state(self):
         state = "disabled" if self.same_folder.get() else "normal"
@@ -162,26 +164,26 @@ class App:
     # ------------------------------------------------------------ tools
 
     def check_tools(self):
+        """Show the helper programs only when one is missing (with Install)."""
         for w in self.tool_frame.winfo_children():
             w.destroy()
-        for col, name in enumerate(("ffmpeg", "pandoc")):
-            box = ttk.Frame(self.tool_frame)
-            box.pack(side="left", padx=(0, 18))
-            if tools.find(name):
-                ttk.Label(box, text=f"✓ {name}: {tools.PURPOSE[name]}",
-                          style="Hint.TLabel").pack(side="left")
-            else:
+        missing = [n for n in ("ffmpeg", "pandoc") if not tools.find(n)]
+        if missing:
+            self.tool_sep.pack(fill="x", padx=8, pady=(6, 2))
+            self.tool_frame.pack(fill="x", padx=8, pady=(0, 8))
+            for name in missing:
+                box = ttk.Frame(self.tool_frame)
+                box.pack(side="left", padx=(0, 18))
                 ttk.Label(box, text=f"{name} missing ({tools.PURPOSE[name]})",
                           style="Warn.TLabel").pack(side="left")
-                ttk.Button(box, text="Install…",
-                           command=lambda n=name: self.install(n)).pack(side="left", padx=(6, 0))
-        self.theme_btn = ttk.Button(self.tool_frame, text=theme.toggle_text(),
-                                    command=self.toggle_theme)
-        self.theme_btn.pack(side="right")
-        if any(not tools.find(n) for n in ("ffmpeg", "pandoc")):
+                ttk.Button(box, text="Install…", command=lambda n=name: self.install(n)).pack(
+                    side="left", padx=(6, 0))
             # Only useful after Install: finds the newly installed program.
             ttk.Button(self.tool_frame, text="Check again",
-                       command=self.check_tools).pack(side="right", padx=(0, 6))
+                       command=self.check_tools).pack(side="right")
+        else:
+            self.tool_sep.pack_forget()
+            self.tool_frame.pack_forget()
         self.refresh_rows()
         self.pdf.check_tools()
 

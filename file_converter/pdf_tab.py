@@ -6,7 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, formats, pdf, theme, tools, widgets
+from . import APP_NAME, formats, marks, pdf, theme, tools, widgets
 
 TILE_W, TILE_H = 178, 214
 IMG_BOX = 156
@@ -17,7 +17,7 @@ OPEN_TYPES = [("PDF files and pictures",
 
 
 class PdfTab:
-    def __init__(self, parent, root, saved, on_tools_changed=None, on_theme=None):
+    def __init__(self, parent, root, saved, on_tools_changed=None):
         self.root = root
         self.saved = saved
         self.frame = ttk.Frame(parent)
@@ -37,7 +37,6 @@ class PdfTab:
         self.press = None
         self.dragging = False
         self.on_tools_changed = on_tools_changed
-        self.on_theme = on_theme
         self._build()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
         self._poll_job = self.root.after(100, self._poll)
@@ -46,7 +45,10 @@ class PdfTab:
 
     def _build(self):
         f = self.frame
-        bar = self.toolbar = widgets.Toolbar(f)
+        # The grid (with its toolbar) and the viewer take turns in this place.
+        self.grid_area = ttk.Frame(f)
+        self.grid_area.pack(fill="both", expand=True)
+        bar = self.toolbar = widgets.Toolbar(self.grid_area)
         bar.pack(fill="x", padx=8, pady=(8, 4))
         b = self.btn = {}
         b["add"] = bar.button("add", "Add", self.ask_files,
@@ -69,7 +71,7 @@ class PdfTab:
         b["save_part"] = bar.button("save_part", "Save picked…", self.save_selected,
                                     side="right", tip="Save only the picked pages as a PDF")
 
-        box = ttk.Frame(f)
+        box = ttk.Frame(self.grid_area)
         box.pack(fill="both", expand=True, padx=8, pady=4)
         self.canvas = tk.Canvas(box, background=theme.colours()["bg"], highlightthickness=0,
                                 takefocus=True)
@@ -92,8 +94,11 @@ class PdfTab:
         c.bind("<Control-r>", lambda e: self.rotate(90))
         c.bind("<Control-l>", lambda e: self.rotate(-90))
         c.bind("<Control-s>", lambda e: self.save_all())
+        c.bind("<Control-f>", lambda e: self.open_viewer(min(self.selected, default=0),
+                                                         search=True))
+        c.bind("<Return>", lambda e: self.selected and self.open_viewer(min(self.selected)))
 
-        act = ttk.Frame(f)
+        act = self.act = ttk.Frame(f)
         act.pack(fill="x", padx=8)
         self.cancel_btn = ttk.Button(act, text="Cancel", command=self.cancel, state="disabled")
         self.cancel_btn.pack(side="left")
@@ -102,36 +107,39 @@ class PdfTab:
         self.status = ttk.Label(f, text="Add a PDF to start. Pictures become A4 pages.")
         self.status.pack(fill="x", padx=8)
 
-        ttk.Separator(f).pack(fill="x", padx=8, pady=(6, 2))
+        ttk.Frame(f, height=6).pack(fill="x")
+        self.tool_sep = ttk.Separator(f)
         self.tool_frame = ttk.Frame(f)
-        self.tool_frame.pack(fill="x", padx=8, pady=(0, 8))
+        self.viewer = None
         self.check_tools()
 
     def check_tools(self):
+        """Show the helper programs only when one is missing (with Install)."""
         for w in self.tool_frame.winfo_children():
             w.destroy()
-        for name in ("qpdf", "poppler", "tesseract"):
+        missing = [n for n in ("qpdf", "poppler", "tesseract") if not tools.find(n)]
+        langs = tools.ocr_languages()[1] if "tesseract" not in missing else "x"
+        if not missing and langs:
+            self.tool_sep.pack_forget()
+            self.tool_frame.pack_forget()
+            return
+        self.tool_sep.pack(fill="x", padx=8, pady=(6, 2))
+        self.tool_frame.pack(fill="x", padx=8, pady=(0, 8))
+        for name in missing:
             box = ttk.Frame(self.tool_frame)
             box.pack(side="left", padx=(0, 18))
-            if tools.find(name):
-                text = f"✓ {name}: {tools.PURPOSE[name]}"
-                if name == "tesseract":
-                    langs = tools.ocr_languages()[1]
-                    text += f" ({langs or 'no languages!'})"
-                ttk.Label(box, text=text, style="Hint.TLabel").pack(side="left")
-            else:
-                ttk.Label(box, text=f"{name} missing ({tools.PURPOSE[name]})",
-                          style="Warn.TLabel").pack(side="left")
-                ttk.Button(box, text="Install…", command=lambda n=name: self._install(n)).pack(
-                    side="left", padx=(6, 0))
-        if self.on_theme:
-            self.theme_btn = ttk.Button(self.tool_frame, text=theme.toggle_text(),
-                                        command=self.on_theme)
-            self.theme_btn.pack(side="right")
-        if any(not tools.find(n) for n in ("qpdf", "poppler", "tesseract")):
-            # Only useful after Install: finds the newly installed program.
-            ttk.Button(self.tool_frame, text="Check again",
-                       command=self._check_all).pack(side="right", padx=(0, 6))
+            ttk.Label(box, text=f"{name} missing ({tools.PURPOSE[name]})",
+                      style="Warn.TLabel").pack(side="left")
+            ttk.Button(box, text="Install…", command=lambda n=name: self._install(n)).pack(
+                side="left", padx=(6, 0))
+        if not langs:
+            ttk.Label(self.tool_frame, text="OCR has no Norwegian or English language",
+                      style="Warn.TLabel").pack(side="left")
+            ttk.Button(self.tool_frame, text="Install…",
+                       command=lambda: self._install("tesseract")).pack(side="left", padx=6)
+        # Only useful after Install: finds the newly installed program.
+        ttk.Button(self.tool_frame, text="Check again",
+                   command=self._check_all).pack(side="right")
 
     def _check_all(self):
         if self.on_tools_changed:
@@ -159,14 +167,14 @@ class PdfTab:
         return 8 + (i % cols) * TILE_W, 8 + (i // cols) * TILE_H
 
     def _photo(self, page):
-        key = (page.src, page.number, page.rotate)
+        key = (page.src, page.number, page.rotate, marks.highlights(page.marks))
         if key not in self.photos:
             data = self.thumbs.get((page.src, page.number))
             if data is None:
                 return None
             try:
-                self.photos[key] = tk.PhotoImage(data=pdf.rotate_ppm(data, page.rotate),
-                                                 format="ppm")
+                data = marks.blend(pdf.rotate_ppm(data, page.rotate), page.marks)
+                self.photos[key] = tk.PhotoImage(data=data, format="ppm")
             except (tk.TclError, pdf.PdfError):
                 return None
         return self.photos[key]
@@ -174,9 +182,47 @@ class PdfTab:
     def apply_theme(self):
         self.canvas.configure(background=theme.colours()["bg"])
         self.toolbar.recolour()
-        if getattr(self, "theme_btn", None):
-            self.theme_btn.configure(text=theme.toggle_text())
+        if self.viewer:
+            self.viewer.apply_theme()
         self.redraw()
+
+    # ------------------------------------------------------------ viewer
+
+    def viewing(self):
+        return self.viewer is not None and self.viewer.frame.winfo_ismapped()
+
+    def open_viewer(self, index, search=False):
+        if not self.pages:
+            return "break"
+        if self.viewer is None:
+            from .viewer import Viewer
+            self.viewer = Viewer(self)
+        self.grid_area.pack_forget()
+        self.viewer.frame.pack(fill="both", expand=True, before=self.act)
+        self.root.update_idletasks()
+        self.viewer.open(index)
+        if search:
+            self.viewer.focus_search()
+        return "break"
+
+    def close_viewer(self, index):
+        self.viewer.frame.pack_forget()
+        self.grid_area.pack(fill="both", expand=True, before=self.act)
+        if self.pages:
+            index = min(index, len(self.pages) - 1)
+            self.selected, self.anchor = {index}, index
+            self.redraw()
+            self.root.after(50, lambda: self._scroll_into_view(index))
+        self.canvas.focus_set()
+
+    def _scroll_into_view(self, i):
+        rows = (len(self.pages) + self._columns() - 1) // self._columns()
+        if rows:
+            _, y = self._tile_xy(i)
+            total = rows * TILE_H + 8
+            top, bottom = (v * total for v in self.canvas.yview())
+            if not top <= y <= bottom - TILE_H:
+                self.canvas.yview_moveto(max(0, (y - 8) / total))
 
     def redraw(self):
         c = self.canvas
@@ -193,6 +239,11 @@ class PdfTab:
             photo = self._photo(page)
             if photo:
                 c.create_image(cx, cy, image=photo)
+                if page.marks:
+                    iw, ih = photo.width(), photo.height()
+                    size = pdf._size_cache.get((page.src, page.number, page.rotate))
+                    pts = size[0] if size else (595 if iw <= ih else 842)
+                    marks.draw(c, page.marks, cx - iw / 2, cy - ih / 2, iw, ih, iw / pts)
             else:
                 c.create_rectangle(cx - 50, cy - 70, cx + 50, cy + 70, fill=col["empty"],
                                    outline=col["tile_line"])
@@ -229,6 +280,10 @@ class PdfTab:
                            "PDFs dropped on the File Converter icon open here.")
 
     def _update_status(self, text=None):
+        if text is None and self.viewing():
+            text = (f"Page {self.viewer.index + 1} of {len(self.pages)}   ·   Esc: back to "
+                    "all pages   ·   Ctrl+wheel: zoom   ·   Ctrl+F: find text"
+                    + ("   ·   not saved" if self.dirty else ""))
         if text is None:
             n = len(self.pages)
             text = f"{n} page{'s' if n != 1 else ''}" if n else ""
@@ -332,7 +387,7 @@ class PdfTab:
     def _double(self, e):
         i = self._index_at(*self._xy(e))
         if i is not None:
-            self.preview(i)
+            self.open_viewer(i)
 
     def _menu(self, e):
         i = self._index_at(*self._xy(e))
@@ -350,8 +405,9 @@ class PdfTab:
         m.add_command(label="Move to end",
                       command=lambda: self._move_to(len(self.pages)), state=state)
         m.add_separator()
-        m.add_command(label="Show larger", state="normal" if i is not None else "disabled",
-                      command=lambda: self.preview(i))
+        m.add_command(label="Open (zoom, search, draw)",
+                      state="normal" if i is not None else "disabled",
+                      command=lambda: self.open_viewer(i))
         m.add_command(label="Make searchable (OCR)", command=self.ocr, state=state)
         m.add_command(label="Save selected…", command=self.save_selected, state=state)
         m.add_separator()
@@ -477,6 +533,7 @@ class PdfTab:
 
     def _poll(self):
         changed = False
+        pages_changed = False
         try:
             while True:
                 ev = self.events.get_nowait()
@@ -486,6 +543,7 @@ class PdfTab:
                         self.thumbs[(ev[1], n)] = data
                     changed = True
                 elif kind == "add":
+                    pages_changed = True
                     if not self.pages:
                         self.dirty = False
                     elif ev[1]:
@@ -494,6 +552,7 @@ class PdfTab:
                     self.pages = self.pages + ev[1]
                     changed = True
                 elif kind == "set":
+                    pages_changed = True
                     self.history.append(list(self.pages))
                     self.pages = ev[1]
                     self.dirty = True
@@ -511,12 +570,15 @@ class PdfTab:
                 elif kind == "done":
                     self._final = ev[1]
                 elif kind == "idle":
+                    pages_changed = True
                     self.job = None  # its last step; the thread is ending
                     self.cancel_btn.configure(state="disabled")
                     self.progress.configure(value=0)
                     changed = True
         except queue.Empty:
             pass
+        if pages_changed and self.viewing():
+            self.viewer.refresh()
         if changed:
             self.redraw()
             final = getattr(self, "_final", None)
@@ -643,30 +705,6 @@ class PdfTab:
         if skipped:
             text += f", {skipped} already had text"
         self.events.put(("done", text + (" (stopped)." if self.stop else ".")))
-
-    # ------------------------------------------------------------ preview
-
-    def preview(self, i):
-        page = self.pages[i]
-        try:
-            self.root.configure(cursor="watch")
-            self.root.update_idletasks()
-            data = pdf.render(page.src, self.work, page.number, page.number, 900)[page.number]
-            photo = tk.PhotoImage(data=pdf.rotate_ppm(data, page.rotate), format="ppm")
-        except (pdf.PdfError, KeyError, tk.TclError) as e:
-            messagebox.showerror(APP_NAME, f"Could not show the page: {e}", parent=self.root)
-            return
-        finally:
-            self.root.configure(cursor="")
-        win = tk.Toplevel(self.root)
-        win.title(f"Page {i + 1}: {page.label}")
-        win.transient(self.root)
-        theme.style_window(win)
-        label = ttk.Label(win, image=photo)
-        label.image = photo
-        label.pack()
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.focus_set()
 
     # ------------------------------------------------------------ closing
 

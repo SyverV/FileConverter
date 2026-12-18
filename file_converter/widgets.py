@@ -8,10 +8,36 @@ from . import theme
 ICON_FONTS = ("Segoe Fluent Icons", "Segoe MDL2 Assets")
 # Glyphs (the same code points in both fonts) and plain-text stand-ins.
 ICONS = {
-    "add": ("", "+"), "rotate_left": ("", "↺"), "rotate_right": ("", "↻"),
-    "delete": ("", "✕"), "undo": ("", "↶"), "search": ("", "⌕"),
-    "clear": ("", "✕"), "save": ("", "💾"), "save_part": ("", "💾"),
-    "page": ("", "📄"),
+    "add": ("\ue710", "+"),
+    "rotate_left": ("\ue777", "↺"),
+    "rotate_right": ("\ue72c", "↻"),
+    "delete": ("\ue74d", "✕"),
+    "undo": ("\ue7a7", "↶"),
+    "search": ("\ue721", "⌕"),
+    "clear": ("\ue894", "✕"),
+    "save": ("\ue74e", "💾"),
+    "save_part": ("\ue78c", "💾"),
+    "page": ("\ue7c3", "📄"),
+    "back": ("\ue72b", "←"),
+    "prev": ("\ue76b", "‹"),
+    "next": ("\ue76c", "›"),
+    "zoom_in": ("\ue8a3", "+"),
+    "zoom_out": ("\ue71f", "−"),
+    "fit_width": ("\ue9a6", "↔"),
+    "fit_page": ("\ue740", "⤢"),
+    "pointer": ("\ue8b0", "➚"),
+    "pen": ("\ue70f", "✎"),
+    "highlight": ("\ue7e6", "▮"),
+    "line": ("\ue738", "─"),
+    "arrow": ("\uea62", "→"),
+    "rect": ("\ue739", "□"),
+    "ellipse": ("\uea3a", "○"),
+    "text": ("\ue97e", "A"),
+    "eraser": ("\ue75c", "⌫"),
+    "copy": ("\ue8c8", "⧉"),
+    "up": ("\ue70e", "˄"),
+    "down": ("\ue70d", "˅"),
+    "dot": ("\ue915", "•"),
 }
 _icon_font = []
 
@@ -35,6 +61,9 @@ class Toolbar(tk.Frame):
         super().__init__(parent, highlightthickness=1, bd=0)
         self.buttons = []
         self.lines = []
+        self.labels = []
+        self.swatches = []
+        self.chosen = None  # the chosen swatch colour
         self.recolour()
 
     def button(self, icon_name, text, command, side="left", accent=False, tip=None):
@@ -42,6 +71,24 @@ class Toolbar(tk.Frame):
         b.pack(side=side, padx=2, pady=3)
         self.buttons.append(b)
         return b
+
+    def label(self, text="", width=None, side="left"):
+        lab = tk.Label(self, text=text, font=("Segoe UI", 9), width=width)
+        lab.pack(side=side, padx=2)
+        self.labels.append(lab)
+        self.recolour()
+        return lab
+
+    def swatch(self, colour, command, side="left"):
+        """A small colour square; command(colour) when clicked."""
+        sw = tk.Frame(self, width=18, height=18, bg=colour, highlightthickness=2,
+                      cursor="hand2")
+        sw.pack(side=side, padx=2, pady=8)
+        sw.colour = colour
+        sw.bind("<Button-1>", lambda e: command(colour))
+        self.swatches.append(sw)
+        self.recolour()
+        return sw
 
     def line(self, side="left"):
         sep = tk.Frame(self, width=1, bg=theme.colours()["bar_line"])
@@ -56,6 +103,11 @@ class Toolbar(tk.Frame):
             sep.configure(bg=c["bar_line"])
         for b in getattr(self, "buttons", []):
             b.recolour()
+        for lab in getattr(self, "labels", []):
+            lab.configure(bg=c["bar"], fg=c["bar_fg"])
+        for sw in getattr(self, "swatches", []):
+            ring = c["bar_fg"] if sw.colour == getattr(self, "chosen", None) else c["bar"]
+            sw.configure(highlightbackground=ring, highlightcolor=ring)
 
 
 class ToolButton(tk.Frame):
@@ -73,7 +125,11 @@ class ToolButton(tk.Frame):
         self.icon.pack(side="left", padx=(8, 4), pady=4)
         self.text = tk.Label(self, text=text,
                              font=("Segoe UI", 9, "bold" if accent else "normal"))
-        self.text.pack(side="left", padx=(0, 10), pady=4)
+        if text:
+            self.text.pack(side="left", padx=(0, 10), pady=4)
+        else:  # icon only: even padding
+            self.icon.pack_configure(padx=8)
+        self.active = False
         for w in (self, self.icon, self.text):
             w.bind("<Enter>", self._enter)
             w.bind("<Leave>", self._leave)
@@ -89,8 +145,20 @@ class ToolButton(tk.Frame):
             self.configure(cursor="hand2" if enabled else "")
             self.recolour()
 
+    def set_active(self, active):
+        """Shown as pressed: the chosen drawing tool."""
+        if bool(active) != self.active:
+            self.active = bool(active)
+            self.recolour()
+
     def recolour(self):
         c = theme.colours()
+        if getattr(self, "active", False) and self.enabled:
+            for w in (self, self.icon, self.text):
+                w.configure(bg=c["sel_bg"])
+            self.icon.configure(fg=c["sel_line"])
+            self.text.configure(fg=c["bar_fg"])
+            return
         if self.accent and self.enabled:
             bg = c["accent_pressed"] if self.pressed else (
                 c["accent_hover"] if self.hover else c["accent"])

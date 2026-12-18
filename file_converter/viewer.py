@@ -1,0 +1,608 @@
+"""The page viewer inside the PDF tab: one page large, zoom, search, drawing.
+
+Opens in place of the page grid (double-click a page); "Pages" or Esc goes back.
+Drawings and highlights are stored on the page (Page.marks) and saved into
+the PDF; they go into the same undo history as the other edits.
+"""
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk
+
+from . import marks, pdf, theme, widgets
+
+MARGIN = 20
+ZOOM_STEPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400]
+PX_PER_PT_100 = 96 / 72  # 100 % = the paper's real size on a normal screen
+SIZES = {"S": (1.0, 10), "M": (2.5, 14), "L": (5.0, 22)}  # line width pt, text pt
+DRAW_COLOURS = ["#e11d48", "#2563eb", "#16a34a", "#111827", "#f97316"]
+MARK_COLOURS = ["#facc15", "#4ade80", "#38bdf8", "#f472b6"]
+HIT, HIT_NOW = "#f97316", "#ea580c"
+TOOLS = [("pointer", "Move the page (drag), scroll, Ctrl+wheel zooms"),
+         ("highlight", "Highlight: drag over text"), ("pen", "Pen: draw freely"),
+         ("line", "Line"), ("arrow", "Arrow"), ("rect", "Box"), ("ellipse", "Circle"),
+         ("text", "Text: click where it goes, type, press Enter"),
+         ("eraser", "Eraser: click a drawing to remove it")]
+
+
+class Viewer:
+    def __init__(self, tab):
+        self.tab = tab
+        self.root = tab.root
+        self.index = 0
+        self.zoom = "page"           # "page", "width" or percent
+        self.tool = "pointer"
+        self.colour = {"draw": DRAW_COLOURS[0], "highlight": MARK_COLOURS[0]}
+        self.size = "M"
+        self.shown = None            # (page key, photo, px per pt, x0, y0, w, h)
+        self.cache = {}              # (src, number, rotate, dpi) -> PPM bytes
+        self.photo = (None, None)    # (key + highlights, PhotoImage) on screen
+        self.renders = queue.Queue()
+        self.pending = None
+        self.drag = None
+        self.entry = None
+        self.words = {}              # (src, number, rotate) -> words()
+        self.query = ""
+        self.hits = []               # [(page index, [box, ...]), ...]
+        self.hit_now = -1
+        self._resize_job = None
+        self._build()
+
+    # ------------------------------------------------------------ layout
+
+    def _build(self):
+        self.frame = ttk.Frame(self.tab.frame)
+        top = self.top = widgets.Toolbar(self.frame)
+        top.pack(fill="x", padx=8, pady=(8, 0))
+        b = self.btn = {}
+        b["back"] = top.button("back", "Pages", self.close, tip="Back to all pages (Esc)")
+        top.line()
+        b["prev"] = top.button("prev", "", lambda: self.go(self.index - 1),
+                               tip="Previous page (Page Up)")
+        self.page_label = top.label(width=8)
+        b["next"] = top.button("next", "", lambda: self.go(self.index + 1),
+                               tip="Next page (Page Down)")
+        top.line()
+        b["zoom_out"] = top.button("zoom_out", "", lambda: self.step_zoom(-1),
+                                   tip="Zoom out (Ctrl+minus, Ctrl+wheel)")
+        self.zoom_label = top.label(width=6)
+        b["zoom_in"] = top.button("zoom_in", "", lambda: self.step_zoom(1),
+                                  tip="Zoom in (Ctrl+plus, Ctrl+wheel)")
+        b["fit_width"] = top.button("fit_width", "Width", lambda: self.set_zoom("width"),
+                                    tip="Fit the page's width")
+        b["fit_page"] = top.button("fit_page", "Page", lambda: self.set_zoom("page"),
+                                   tip="Show the whole page (Ctrl+0)")
+        top.line()
+        b["left"] = top.button("rotate_left", "", lambda: self.rotate(-90),
+                               tip="Rotate this page left")
+        b["right"] = top.button("rotate_right", "", lambda: self.rotate(90),
+                                tip="Rotate this page right")
+        b["copy"] = top.button("copy", "Copy text", self.copy_text, side="right",
+                               tip="Copy this page's text (also OCR text) to the clipboard")
+        top.line(side="right")
+        b["down"] = top.button("down", "", lambda: self.next_hit(1), side="right",
+                               tip="Next match (Enter)")
+        b["up"] = top.button("up", "", lambda: self.next_hit(-1), side="right",
+                             tip="Previous match (Shift+Enter)")
+        self.hit_label = top.label(width=9, side="right")
+        self.search = ttk.Entry(top, width=22)
+        self.search.pack(side="right", padx=(4, 2), pady=6)
+        top.label("\ue721" if widgets.icon_font(self.root) else "Find", side="right")
+        if widgets.icon_font(self.root):
+            top.labels[-1].configure(font=(widgets.icon_font(self.root), 11))
+        self.search.bind("<Return>", lambda e: self.next_hit(1))
+        self.search.bind("<Shift-Return>", lambda e: self.next_hit(-1))
+        self.search.bind("<Escape>", lambda e: (self.canvas.focus_set(), "break")[1])
+
+        tools = self.tools = widgets.Toolbar(self.frame)
+        tools.pack(fill="x", padx=8, pady=(4, 4))
+        self.tool_btn = {}
+        for name, tip in TOOLS:
+            self.tool_btn[name] = tools.button(name, "", lambda n=name: self.set_tool(n),
+                                               tip=tip)
+            if name == "pointer":
+                tools.line()
+        tools.line()
+        self.swatch_bar = tools
+        self.draw_swatches = [tools.swatch(c, self.set_colour) for c in DRAW_COLOURS]
+        self.mark_swatches = [tools.swatch(c, self.set_colour) for c in MARK_COLOURS]
+        tools.line()
+        self.size_btn = {}
+        for key, tip in (("S", "Thin lines, small text"), ("M", "Medium"),
+                         ("L", "Thick lines, big text")):
+            sb = tools.button("dot", key, lambda k=key: self.set_size(k), tip=tip)
+            sb.icon.pack_forget()
+            sb.text.pack_configure(padx=10)
+            self.size_btn[key] = sb
+        tools.line()
+        self.undo_btn = tools.button("undo", "Undo", self.undo, tip="Undo (Ctrl+Z)")
+        self.clear_btn = tools.button("clear", "Clear page", self.clear_marks,
+                                      tip="Remove all drawings and highlights on this page")
+        self.hint = tools.label("", side="right")
+
+        box = ttk.Frame(self.frame)
+        box.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self.canvas = tk.Canvas(box, highlightthickness=0, takefocus=True,
+                                background=theme.colours()["bg"])
+        ys = ttk.Scrollbar(box, orient="vertical", command=self.canvas.yview)
+        xs = ttk.Scrollbar(box, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        ys.pack(side="right", fill="y")
+        xs.pack(side="bottom", fill="x")
+        self.canvas.pack(side="left", fill="both", expand=True)
+
+        c = self.canvas
+        c.bind("<Configure>", self._on_resize)
+        c.bind("<ButtonPress-1>", self._press)
+        c.bind("<B1-Motion>", self._motion)
+        c.bind("<ButtonRelease-1>", self._release)
+        c.bind("<MouseWheel>", self._wheel)
+        c.bind("<Shift-MouseWheel>",
+               lambda e: c.xview_scroll(-1 * (e.delta // 120), "units"))
+        c.bind("<Motion>", self._hover)
+        for widget in (c, self.frame):
+            widget.bind("<Escape>", lambda e: self.close())
+            widget.bind("<Prior>", lambda e: self.go(self.index - 1))
+            widget.bind("<Next>", lambda e: self.go(self.index + 1))
+            widget.bind("<Control-plus>", lambda e: self.step_zoom(1))
+            widget.bind("<Control-equal>", lambda e: self.step_zoom(1))
+            widget.bind("<Control-minus>", lambda e: self.step_zoom(-1))
+            widget.bind("<Control-Key-0>", lambda e: self.set_zoom("page"))
+            widget.bind("<Control-z>", lambda e: self.undo())
+            widget.bind("<Control-f>", lambda e: self.focus_search())
+        c.bind("<Left>", lambda e: self.go(self.index - 1))
+        c.bind("<Right>", lambda e: self.go(self.index + 1))
+        c.bind("<Up>", lambda e: c.yview_scroll(-1, "units"))
+        c.bind("<Down>", lambda e: c.yview_scroll(1, "units"))
+        self.set_tool("pointer")
+        self.set_size("M")
+
+    def apply_theme(self):
+        self.canvas.configure(background=theme.colours()["bg"])
+        self.top.recolour()
+        self.tools.recolour()
+        self.redraw()
+
+    # ------------------------------------------------------------ open / close
+
+    def open(self, index):
+        self.index = max(0, min(index, len(self.tab.pages) - 1))
+        self.shown = None
+        self.refresh()
+        self.canvas.focus_set()
+
+    def close(self):
+        self._cancel_text()
+        self.tab.close_viewer(self.index)
+
+    @property
+    def page(self):
+        return self.tab.pages[self.index] if self.tab.pages else None
+
+    def refresh(self):
+        """After the pages changed (edit, undo, OCR): show the current page again."""
+        if not self.tab.pages:
+            self.close()
+            return
+        self.index = max(0, min(self.index, len(self.tab.pages) - 1))
+        n = len(self.tab.pages)
+        self.page_label.configure(text=f"{self.index + 1} / {n}")
+        self.btn["prev"].set_enabled(self.index > 0)
+        self.btn["next"].set_enabled(self.index < n - 1)
+        self.undo_btn.set_enabled(bool(self.tab.history) and not self.tab.busy())
+        self.clear_btn.set_enabled(bool(self.page.marks) and not self.tab.busy())
+        free = not self.tab.busy()
+        for key in ("left", "right"):
+            self.btn[key].set_enabled(free)
+        self._render()
+        self.tab._update_status()
+
+    def go(self, index):
+        if 0 <= index < len(self.tab.pages) and index != self.index:
+            self._cancel_text()
+            self.index = index
+            self.canvas.yview_moveto(0)
+            self.refresh()
+        return "break"
+
+    # ------------------------------------------------------------ zoom and pictures
+
+    def _key(self, page=None):
+        p = page or self.page
+        return (p.src, p.number, p.rotate)
+
+    def _scale(self):
+        """Pixels per point for the current zoom."""
+        try:
+            w, h = pdf.page_size(self.page, self.tab.work)
+        except pdf.PdfError:
+            w, h = pdf.A4
+        cw = max(self.canvas.winfo_width() - 2 * MARGIN, 100)
+        ch = max(self.canvas.winfo_height() - 2 * MARGIN, 100)
+        if self.zoom == "width":
+            return cw / w
+        if self.zoom == "page":
+            return min(cw / w, ch / h)
+        return self.zoom / 100 * PX_PER_PT_100
+
+    def percent(self):
+        return round(self._scale() / PX_PER_PT_100 * 100)
+
+    def set_zoom(self, zoom):
+        self.zoom = zoom
+        self._render()
+        return "break"
+
+    def step_zoom(self, direction):
+        now = self.percent()
+        if direction > 0:
+            nxt = next((z for z in ZOOM_STEPS if z > now), ZOOM_STEPS[-1])
+        else:
+            nxt = next((z for z in reversed(ZOOM_STEPS) if z < now), ZOOM_STEPS[0])
+        return self.set_zoom(nxt)
+
+    def _render(self):
+        page = self.page
+        if page is None:
+            return
+        scale = self._scale()
+        dpi = round(scale * 72, 1)
+        key = self._key() + (dpi,)
+        self.zoom_label.configure(text=f"{self.percent()} %")
+        if key in self.cache:
+            self._show(key, scale)
+            return
+        if self.pending == key:
+            return
+        self.pending = key
+        work = self.tab.work
+
+        def run():
+            try:
+                data = pdf.render_page(page, work, dpi)
+            except pdf.PdfError as e:
+                data = e
+            self.renders.put((key, data, scale))
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(30, self._poll_render)
+
+    def _poll_render(self):
+        try:
+            key, data, scale = self.renders.get_nowait()
+        except queue.Empty:
+            self.root.after(30, self._poll_render)
+            return
+        if self.pending == key:
+            self.pending = None
+        if isinstance(data, Exception):
+            self.tab._update_status(f"Could not show the page: {data}")
+            return
+        if len(self.cache) > 6:  # keep a few pages and zooms, not every one
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[key] = data
+        if self.page and key[:3] == self._key():
+            keep = (self.canvas.xview()[0], self.canvas.yview()[0])
+            self._show(key, scale)
+            self.canvas.xview_moveto(keep[0])
+            self.canvas.yview_moveto(keep[1])
+
+    def _picture(self, key):
+        """PhotoImage of the rendered page with this page's highlights mixed in."""
+        full = key + (marks.highlights(self.page.marks),)
+        if self.photo[0] != full:
+            data = marks.blend(self.cache[key], self.page.marks)
+            self.photo = (full, tk.PhotoImage(data=data, format="ppm"))
+        return self.photo[1]
+
+    def _show(self, key, scale):
+        try:
+            photo = self._picture(key)
+        except (KeyError, tk.TclError):
+            return
+        w, h = photo.width(), photo.height()
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        x0 = max(MARGIN, (cw - w) / 2)
+        y0 = max(MARGIN, (ch - h) / 2) if self.zoom == "page" else MARGIN
+        self.shown = (key[:3], photo, w / pdf.page_size(self.page, self.tab.work)[0],
+                      x0, y0, w, h)
+        self.canvas.configure(scrollregion=(0, 0, max(cw, w + 2 * x0), max(ch, h + y0 + MARGIN)))
+        self.redraw()
+
+    def _on_resize(self, event):
+        if self.zoom in ("page", "width"):
+            if self._resize_job:
+                self.root.after_cancel(self._resize_job)
+            self._resize_job = self.root.after(200, self._render)
+        elif self.shown:
+            self._render()
+
+    def _wheel(self, e):
+        if e.state & 0x4:  # Ctrl: zoom
+            self.step_zoom(1 if e.delta > 0 else -1)
+        else:
+            self.canvas.yview_scroll(-1 * (e.delta // 120), "units")
+        return "break"
+
+    # ------------------------------------------------------------ drawing on screen
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        if not self.shown or self.shown[0] != self._key():
+            return
+        _, photo, scale, x0, y0, w, h = self.shown
+        col = theme.colours()
+        c.create_image(x0, y0, image=photo, anchor="nw")
+        c.create_rectangle(x0, y0, x0 + w, y0 + h, outline=col["tile_line"])
+        marks.draw(c, self.page.marks, x0, y0, w, h, scale)
+        for n, (i, boxes) in enumerate(self.hits):
+            if i != self.index:
+                continue
+            now = n == self.hit_now
+            for u0, v0, u1, v1 in boxes:
+                c.create_rectangle(x0 + u0 * w - 2, y0 + v0 * h - 2, x0 + u1 * w + 2,
+                                   y0 + v1 * h + 2, outline=HIT_NOW if now else HIT,
+                                   width=3 if now else 1.5, tags="hit")
+        self.clear_btn.set_enabled(bool(self.page.marks) and not self.tab.busy())
+
+    def _uv(self, e):
+        """(u, v) of the mouse on the page, 0..1 (may be outside)."""
+        _, _, _, x0, y0, w, h = self.shown
+        x, y = self.canvas.canvasx(e.x), self.canvas.canvasy(e.y)
+        return (x - x0) / w, (y - y0) / h
+
+    def _xy(self, u, v):
+        _, _, _, x0, y0, w, h = self.shown
+        return x0 + u * w, y0 + v * h
+
+    # ------------------------------------------------------------ tools
+
+    def set_tool(self, name):
+        self._cancel_text()
+        self.tool = name
+        for n, b in self.tool_btn.items():
+            b.set_active(n == name)
+        marking = name == "highlight"
+        drawing = name not in ("pointer", "eraser")
+        for sw in self.draw_swatches:
+            sw.pack_forget()
+        for sw in self.mark_swatches:
+            sw.pack_forget()
+        anchor = self.tools.lines[2]  # colours sit between the 2nd and 3rd line
+        for sw in (self.mark_swatches if marking else self.draw_swatches if drawing else []):
+            sw.pack(side="left", padx=2, pady=8, before=anchor)
+        self.tools.chosen = self.colour["highlight" if marking else "draw"]
+        self.tools.recolour()
+        for b in self.size_btn.values():
+            b.set_enabled(drawing and not marking)
+        cursor = {"pointer": "fleur", "text": "xterm", "eraser": "X_cursor"}.get(name, "crosshair")
+        self.canvas.configure(cursor=cursor)
+        hints = {"pointer": "Drag to move the page. Pick a tool to draw.",
+                 "highlight": "Drag over the text to highlight it.",
+                 "text": "Click where the text goes.",
+                 "eraser": "Click a drawing to remove it."}
+        self.hint.configure(text=hints.get(name, "Drag on the page to draw."))
+        self.canvas.focus_set()
+
+    def set_colour(self, colour):
+        self.colour["highlight" if colour in MARK_COLOURS else "draw"] = colour
+        self.tools.chosen = colour
+        self.tools.recolour()
+        if self.tool in ("pointer", "eraser"):
+            self.set_tool("pen")
+
+    def set_size(self, key):
+        self.size = key
+        for k, b in self.size_btn.items():
+            b.set_active(k == key)
+
+    def _press(self, e):
+        self.canvas.focus_set()
+        if not self.shown or self.tab.busy():
+            return
+        if self.tool == "pointer":
+            self.canvas.scan_mark(e.x, e.y)
+            return
+        u, v = self._uv(e)
+        if self.tool == "eraser":
+            _, _, scale, _, _, w, h = self.shown
+            i = marks.hit(self.page.marks, u, v, w, h, scale)
+            if i is not None:
+                left = self.page.marks[:i] + self.page.marks[i + 1:]
+                self._commit(left)
+            return
+        if not (0 <= u <= 1 and 0 <= v <= 1):
+            return
+        if self.tool == "text":
+            self._start_text(u, v)
+            return
+        self.drag = [(u, v)]
+
+    def _motion(self, e):
+        if self.tool == "pointer" and self.shown:
+            self.canvas.scan_dragto(e.x, e.y, gain=1)
+            return
+        if not self.drag:
+            return
+        u, v = self._uv(e)
+        u, v = min(1.0, max(0.0, u)), min(1.0, max(0.0, v))
+        if self.tool == "pen":
+            self.drag.append((u, v))
+        else:
+            self.drag[1:] = [(u, v)]
+        self.canvas.delete("preview")
+        _, _, scale, x0, y0, w, h = self.shown
+        marks.draw(self.canvas, [self._mark(self.drag)], x0, y0, w, h, scale, tag="preview",
+                   blended=False)
+
+    def _release(self, e):
+        if not self.drag:
+            return
+        pts, self.drag = self.drag, None
+        self.canvas.delete("preview")
+        _, _, _, _, _, w, h = self.shown
+        if len(pts) < 2 or max(abs(pts[-1][0] - pts[0][0]) * w,
+                               abs(pts[-1][1] - pts[0][1]) * h) < 3:
+            return  # a click, not a drag
+        self._commit(self.page.marks + (self._mark(pts),))
+
+    def _mark(self, pts):
+        width, _ = SIZES[self.size]
+        if self.tool == "highlight":
+            return marks.Mark("highlight", (pts[0], pts[-1]), self.colour["highlight"])
+        if self.tool == "pen":
+            return marks.Mark("pen", tuple(pts), self.colour["draw"], width)
+        return marks.Mark(self.tool, (pts[0], pts[-1]), self.colour["draw"], width)
+
+    def _commit(self, new_marks):
+        index = self.index
+        self.tab._edit(lambda: pdf.set_marks(self.tab.pages, index, new_marks))
+        self.refresh()
+
+    def _hover(self, e):
+        if self.tool == "eraser" and self.shown:
+            u, v = self._uv(e)
+            _, _, scale, _, _, w, h = self.shown
+            over = marks.hit(self.page.marks, u, v, w, h, scale) is not None
+            self.canvas.configure(cursor="X_cursor" if over else "arrow")
+
+    # ------------------------------------------------------------ text tool
+
+    def _start_text(self, u, v):
+        self._cancel_text()
+        _, _, scale, *_ = self.shown
+        _, size = SIZES[self.size]
+        entry = tk.Entry(self.canvas, font=("Helvetica", -max(6, int(size * scale))),
+                         fg=self.colour["draw"], relief="solid", bd=1, width=24)
+        x, y = self._xy(u, v)
+        win = self.canvas.create_window(x, y, window=entry, anchor="sw")
+        self.entry = (entry, win, u, v, size)
+        entry.focus_set()
+        entry.bind("<Return>", lambda e: self._finish_text())
+        entry.bind("<Escape>", lambda e: (self._cancel_text(), "break")[1])
+        entry.bind("<FocusOut>", lambda e: self._finish_text())
+
+    def _finish_text(self):
+        if not self.entry:
+            return
+        entry, win, u, v, size = self.entry
+        text = entry.get().strip()
+        self._cancel_text()
+        if text:
+            m = marks.Mark("text", ((u, v),), self.colour["draw"], 1.0, text, size)
+            self._commit(self.page.marks + (m,))
+        self.canvas.focus_set()
+
+    def _cancel_text(self):
+        if self.entry:
+            entry, win = self.entry[:2]
+            self.entry = None
+            self.canvas.delete(win)
+            entry.destroy()
+
+    # ------------------------------------------------------------ page edits
+
+    def rotate(self, degrees):
+        index = self.index
+        self.tab._edit(lambda: pdf.rotate(self.tab.pages, [index], degrees))
+        self.refresh()
+
+    def undo(self):
+        self._cancel_text()
+        self.tab.undo()
+        self.refresh()
+        return "break"
+
+    def clear_marks(self):
+        if self.page.marks:
+            self._commit(())
+
+    # ------------------------------------------------------------ search and text
+
+    def focus_search(self):
+        self.search.focus_set()
+        self.search.select_range(0, "end")
+        return "break"
+
+    def next_hit(self, direction):
+        query = self.search.get().strip()
+        if not query:
+            return "break"
+        if query != self.query:
+            self.query = query
+            self.hit_label.configure(text="Searching…")
+            pages, work = list(self.tab.pages), self.tab.work
+            result = queue.Queue()
+
+            def run():
+                hits = []
+                for i, p in enumerate(pages):
+                    key = (p.src, p.number, p.rotate)
+                    try:
+                        if key not in self.words:
+                            self.words[key] = pdf.words(p, work)
+                        hits += [(i, boxes) for boxes in pdf.find(self.words[key], query)]
+                    except pdf.PdfError:
+                        pass
+                result.put(hits)
+            threading.Thread(target=run, daemon=True).start()
+
+            def wait():
+                try:
+                    self.hits = result.get_nowait()
+                except queue.Empty:
+                    self.root.after(50, wait)
+                    return
+                # start at the first match on or after this page
+                self.hit_now = next((n for n, (i, _) in enumerate(self.hits)
+                                     if i >= self.index), 0) - 1
+                self._jump(1)
+            wait()
+        else:
+            self._jump(direction)
+        return "break"
+
+    def _jump(self, direction):
+        if not self.hits:
+            self.hit_now = -1
+            no_text = all(not self.words.get(self._key(p)) for p in self.tab.pages)
+            self.hit_label.configure(text="Not found")
+            self.tab._update_status(
+                f"“{self.query}” was not found." + (
+                    " These pages have no text: use OCR first." if no_text else
+                    " Scanned pages need OCR before they can be searched."))
+            self.redraw()
+            return
+        self.hit_now = (self.hit_now + direction) % len(self.hits)
+        i, boxes = self.hits[self.hit_now]
+        self.hit_label.configure(text=f"{self.hit_now + 1} of {len(self.hits)}")
+        if i != self.index:
+            self.index = i
+            self.refresh()
+        self.redraw()
+        self.root.after(50, lambda: self._scroll_to(boxes[0]))
+
+    def _scroll_to(self, b):
+        if not self.shown:
+            self.root.after(50, lambda: self._scroll_to(b))
+            return
+        x, y = self._xy((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+        sr = [float(v) for v in str(self.canvas.cget("scrollregion")).split()]
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if sr and sr[2] > cw:
+            self.canvas.xview_moveto(max(0, (x - cw / 2) / sr[2]))
+        if sr and sr[3] > ch:
+            self.canvas.yview_moveto(max(0, (y - ch / 2) / sr[3]))
+
+    def copy_text(self):
+        try:
+            text = pdf.page_text(self.page, self.tab.work)
+        except pdf.PdfError as e:
+            self.tab._update_status(f"Could not read the text: {e}")
+            return
+        if not text.strip():
+            self.tab._update_status("This page has no text. Use OCR to make a scan readable.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.tab._update_status(f"Copied {len(text)} characters from page {self.index + 1}.")

@@ -7,9 +7,11 @@ A simple Windows program with two tabs:
 - **PDF pages**: a grid of page pictures. Pick pages, drag them to a new place,
   rotate, delete, combine several PDFs, add pictures as A4 pages, make scanned
   pages searchable (OCR, Norwegian + English), save all or only the picked pages.
+  Double-click a page for the viewer: zoom, find text, draw, highlight, write.
 
 Works offline. Dark mode by default; the Light mode / Dark mode button at the
-bottom right of each tab switches (remembered).
+top right switches (remembered). The helper programs are listed at the bottom
+only when one is missing.
 
 ## PDF pages
 
@@ -20,7 +22,6 @@ bottom right of each tab switches (remembered).
   Buttons that can't act right now are greyed out (Rotate and Delete need
   picked pages); resting the mouse on one shows what it does.
   Right-click for Rotate 180°, Move to start/end and the rest.
-- Double-click a page to see it larger.
 - **Save PDF…** writes all pages, **Save picked…** only the picked ones (to
   split a PDF). Saving over the file you opened is safe: the program works on
   copies in a temporary folder.
@@ -43,6 +44,23 @@ bottom right of each tab switches (remembered).
 
 Needs Python 3.11 or newer (standard library only). If Python is missing, the
 start files offer to install it.
+
+## The page viewer (double-click a page)
+
+Opens in the same tab, like a PDF in a browser. **Pages** or Esc goes back.
+
+- Page Up / Page Down (or the arrows) for the next page; rotate this page.
+- Zoom: − / + (Ctrl+wheel, Ctrl+plus/minus), **Width**, **Page** (Ctrl+0).
+- **Find** (Ctrl+F): finds text on all pages and boxes each match; Enter for the
+  next, Shift+Enter for the previous. Works on OCR'd scans too: this is the way
+  to check OCR in the program. **Copy text** copies the page's text.
+- Drawing tools: highlight (drag over text), pen, line, arrow, box, circle,
+  text (click, type, Enter), eraser (click a drawing). Colours, three sizes
+  (S, M, L), Undo (Ctrl+Z, shared with the page edits), Clear page.
+- Drawings are saved into the PDF when you save (laid over the page with qpdf
+  --overlay; text as real, searchable text). Turning a page turns its drawings.
+  Highlights are mixed like highlighter ink (multiply), in the viewer and the PDF.
+- The grid's thumbnails show the drawings too.
 
 ## What it converts
 
@@ -92,6 +110,9 @@ Settings (last format and folder, window size and position, dark mode) are kept 
 - `file_converter/pdf.py`: PDF pages: open, move, rotate, delete, save (qpdf), page
   pictures (pdftoppm), pictures to A4 PDF, OCR (Tesseract). No window code.
 - `file_converter/pdf_tab.py`: the PDF pages tab (page grid, drag and drop)
+- `file_converter/viewer.py`: the page viewer (zoom, find, drawing tools)
+- `file_converter/marks.py`: drawings and highlights: model, drawing on screen,
+  PDF drawing commands
 - `file_converter/theme.py`: dark and light mode (adapted from NetFinder)
 - `file_converter/widgets.py`: the flat toolbar with icon buttons (Windows'
   Segoe Fluent Icons font) and tooltips

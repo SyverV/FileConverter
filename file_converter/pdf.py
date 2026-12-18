@@ -16,7 +16,7 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 
-from . import convert, formats, tools
+from . import convert, formats, marks, tools
 
 CREATE_NO_WINDOW = 0x08000000
 WORK_PREFIX = "FileConverter-pdf-"
@@ -39,6 +39,7 @@ class Page:
     name: str = ""    # original file name, for the label
     orig: int = 0     # page number in the original file
     ocr: bool = False
+    marks: tuple = () # drawings and highlights (marks.Mark), saved into the PDF
 
     @property
     def label(self):
@@ -86,7 +87,15 @@ def move(pages, indices, gap):
 def rotate(pages, indices, degrees):
     result = list(pages)
     for i in indices:
-        result[i] = replace(result[i], rotate=(result[i].rotate + degrees) % 360)
+        p = result[i]
+        result[i] = replace(p, rotate=(p.rotate + degrees) % 360,
+                            marks=marks.turn(p.marks, degrees % 360))
+    return result
+
+
+def set_marks(pages, index, new_marks):
+    result = list(pages)
+    result[index] = replace(result[index], marks=tuple(new_marks))
     return result
 
 
@@ -190,6 +199,11 @@ def jpeg_pdf(jpeg, out):
         + decode + b" >>\nstream\n" + data + b"\nendstream",
         f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
     ]
+    write_pdf(objects, out)
+
+
+def write_pdf(objects, out):
+    """A PDF file from object bodies (object 1 is the catalog)."""
     out_data = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for n, body in enumerate(objects, 1):
@@ -296,14 +310,28 @@ def qpdf_args(pages, out):
 
 
 def save(pages, out, work):
-    """Write the pages to out (replaced only when the new file is complete)."""
+    """Write the pages to out (replaced only when the new file is complete).
+
+    Drawings and highlights are laid over their pages with qpdf --overlay.
+    """
     qpdf = _need("qpdf")
     tmp = _work_file(work, "pdf")
     argfile = _work_file(work, "txt")  # no command-line length limit
+    extra = []
     with open(argfile, "w", encoding="utf-8") as f:
         f.write("\n".join(qpdf_args(pages, tmp)) + "\n")
     try:
         _run([qpdf, "@" + argfile], ok_codes=(0, 3))  # 3: finished with warnings
+        marked = [(n, p.marks) for n, p in enumerate(pages, 1) if p.marks]
+        if marked:
+            overlay, stamped = _work_file(work, "pdf"), _work_file(work, "pdf")
+            extra += [overlay, stamped]
+            boxes = page_boxes(tmp)
+            write_overlay([(boxes[n], m) for n, m in marked], overlay)
+            _run([qpdf, tmp, "--overlay", overlay,
+                  "--to=" + ",".join(str(n) for n, _ in marked),
+                  f"--from=1-{len(marked)}", "--", stamped], ok_codes=(0, 3))
+            tmp, extra[-1] = stamped, tmp
         if not os.path.getsize(tmp):
             raise PdfError("The result was empty.")
         folder = os.path.dirname(os.path.abspath(out))
@@ -316,11 +344,153 @@ def save(pages, out, work):
             raise PdfError(f"Could not write {os.path.basename(out)}. "
                            "Is it open in another program?") from None
     finally:
-        for path in (tmp, argfile):
+        for path in [tmp, argfile] + extra:
             try:
                 os.remove(path)
             except OSError:
                 pass
+
+
+def write_overlay(pages, out):
+    """A PDF with one page per (box, marks): the marks drawn where they belong.
+
+    Each overlay page is upright and the size of the page as shown: qpdf
+    --overlay turns it to match a page's /Rotate and places it on its CropBox
+    (checked with pages turned 0/90/180/270, in the file and by the user).
+    """
+    upright = []
+    for (crop, rot), mark_list in pages:
+        w, h = crop[2] - crop[0], crop[3] - crop[1]
+        if rot % 180:
+            w, h = h, w
+        upright.append(((0.0, 0.0, w, h), 0, mark_list))
+    pages = [((c, r), m) for c, r, m in upright]
+    n = len(pages)
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               ("<< /Type /Pages /Kids [%s] /Count %d >>" % (
+                   " ".join(f"{6 + 2 * i} 0 R" for i in range(n)), n)).encode(),
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+               b"/Encoding /WinAnsiEncoding >>",
+               (f"<< /Type /ExtGState /ca {marks.HIGHLIGHT_ALPHA} /CA {marks.HIGHLIGHT_ALPHA} "
+                f"/BM /Multiply >>").encode(),
+               b"<< /Type /ExtGState /ca 1 /CA 1 /BM /Normal >>"]
+    for i, ((crop, rot), mark_list) in enumerate(pages):
+        content = marks.pdf_ops(mark_list, crop, rot)
+        x0, y0, x1, y1 = crop
+        objects.append((f"<< /Type /Page /Parent 2 0 R /MediaBox [{x0:.2f} {y0:.2f} "
+                        f"{x1:.2f} {y1:.2f}] /Resources << /Font << /F1 3 0 R >> "
+                        f"/ExtGState << /GSh 4 0 R /GSn 5 0 R >> >> "
+                        f"/Contents {7 + 2 * i} 0 R >>").encode())
+        objects.append(f"<< /Length {len(content)} >>\nstream\n".encode() + content
+                       + b"\nendstream")
+    write_pdf(objects, out)
+
+
+# ---------------------------------------------------------------- page facts
+
+def _pdfinfo():
+    poppler = _need("poppler")
+    return os.path.join(os.path.dirname(poppler), "pdfinfo.exe")
+
+
+def page_boxes(path, first=1, last=None):
+    """{page: ((x0, y0, x1, y1) CropBox, /Rotate)} from pdfinfo."""
+    last = last or page_count(path)
+    out = _run([_pdfinfo(), "-box", "-f", str(first), "-l", str(last), path])
+    crops, rots = {}, {}
+    for m in re.finditer(r"^Page\s+(\d+) CropBox:\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+"
+                         r"([-\d.]+)", out, re.M):
+        crops[int(m.group(1))] = tuple(float(m.group(k)) for k in range(2, 6))
+    for m in re.finditer(r"^Page\s+(\d+) rot:\s+(\d+)", out, re.M):
+        rots[int(m.group(1))] = int(m.group(2))
+    return {n: (crops[n], rots.get(n, 0)) for n in crops}
+
+
+_display_cache = {}
+
+
+def display_file(page, work):
+    """(PDF, page number) that shows the page as the user sees it (turned)."""
+    if not page.rotate:
+        return page.src, page.number
+    key = (page.src, page.number, page.rotate)
+    path = _display_cache.get(key)
+    if not path or not os.path.isfile(path):
+        path = _work_file(work, "pdf")
+        _run([_need("qpdf"), "--empty", "--pages", page.src, str(page.number), "--",
+              f"--rotate=+{page.rotate}:1", path], ok_codes=(0, 3))
+        _display_cache[key] = path
+    return path, (1 if page.rotate else page.number)
+
+
+_size_cache = {}
+
+
+def page_size(page, work):
+    """(width, height) in points of the page as shown."""
+    key = (page.src, page.number, page.rotate)
+    if key not in _size_cache:
+        path, n = display_file(page, work)
+        crop, rot = page_boxes(path, n, n)[n]
+        w, h = crop[2] - crop[0], crop[3] - crop[1]
+        _size_cache[key] = (h, w) if rot % 180 else (w, h)
+    return _size_cache[key]
+
+
+def render_page(page, work, dpi):
+    """PPM picture of the page as shown, at dpi."""
+    path, n = display_file(page, work)
+    folder = tempfile.mkdtemp(dir=work, prefix="view-")
+    try:
+        base = os.path.join(folder, "p")
+        _run([_need("poppler"), "-r", f"{dpi:.2f}", "-f", str(n), "-l", str(n),
+              "-singlefile", path, base], text=False)
+        with open(base + ".ppm", "rb") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def words(page, work):
+    """[(word, (u0, v0, u1, v1))] of the page's text, placed 0..1 on the page as shown."""
+    path, n = display_file(page, work)
+    html = _run([_need("pdftotext"), "-bbox", "-enc", "UTF-8", "-f", str(n), "-l", str(n),
+                 path, "-"])
+    # Word positions are on the turned page, but <page width/height> is the
+    # unturned size, so divide by the size as shown (checked at 0/90/180/270).
+    pw, ph = page_size(page, work)
+    result = []
+    for w in re.finditer(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" '
+                         r'yMax="([\d.-]+)">(.*?)</word>', html):
+        x0, y0, x1, y1 = (float(w.group(k)) for k in range(1, 5))
+        text = (w.group(5).replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", '"').replace("&#39;", "'").replace("&amp;", "&"))
+        result.append((text, (x0 / pw, y0 / ph, x1 / pw, y1 / ph)))
+    return result
+
+
+def page_text(page, work):
+    path, n = display_file(page, work)
+    return _run([_need("pdftotext"), "-layout", "-enc", "UTF-8", "-f", str(n), "-l", str(n),
+                 path, "-"]).strip("\f\n ")
+
+
+def find(word_list, query):
+    """Boxes of each place the query appears: [[box, ...], ...] (one box per word)."""
+    q = query.casefold().split()
+    if not q:
+        return []
+    texts = [w.casefold() for w, _ in word_list]
+    hits = []
+    for i in range(len(texts) - len(q) + 1):
+        if len(q) == 1:
+            ok = q[0] in texts[i]
+        else:
+            ok = (texts[i].endswith(q[0]) and texts[i + len(q) - 1].startswith(q[-1])
+                  and all(texts[i + k] == q[k] for k in range(1, len(q) - 1)))
+        if ok:
+            hits.append([b for _, b in word_list[i:i + len(q)]])
+    return hits
 
 
 # ---------------------------------------------------------------- OCR
