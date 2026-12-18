@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, VERSION, convert, formats, settings, theme, tools
+from . import APP_NAME, VERSION, convert, formats, settings, theme, tools, window_state
 from .pdf_tab import PdfTab
 
 ICON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icon.ico")
@@ -32,8 +32,9 @@ class App:
         self.saved = settings.load()
 
         root.title(f"{APP_NAME} {VERSION}")
-        root.geometry(self.saved.get("geometry", "980x680"))
-        root.minsize(760, 480)
+        root.minsize(window_state.MIN_W, window_state.MIN_H)
+        self.window = window_state.WindowState(root, self.saved)
+        self.window.restore()
         if os.path.isfile(ICON):
             try:
                 root.iconbitmap(ICON)
@@ -67,7 +68,7 @@ class App:
                 self.tabs.select(self.pdf.frame)
         self.check_tools()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(100, self._poll)
+        self._poll_job = root.after(100, self._poll)
 
     # ------------------------------------------------------------ layout
 
@@ -401,7 +402,7 @@ class App:
                     self.target_box.configure(state="readonly")
         except queue.Empty:
             pass
-        self.root.after(100, self._poll)
+        self._poll_job = self.root.after(100, self._poll)
 
     # ------------------------------------------------------------ closing
 
@@ -411,8 +412,7 @@ class App:
             "same_folder": bool(self.same_folder.get()),
             "folder": self.folder.get().strip(),
         })
-        if self.root.state() == "normal":
-            self.saved["geometry"] = self.root.geometry()
+        self.window.save()
         settings.save(self.saved)
 
     def close(self):
@@ -428,6 +428,7 @@ class App:
         self.saved["tab"] = "pdf" if self.tabs.select() == str(self.pdf.frame) else "convert"
         self._remember()
         self.pdf.close()
+        self.root.after_cancel(self._poll_job)
         self.root.destroy()
 
 

@@ -74,7 +74,10 @@ it has finished. They are found even before Windows updates the PATH.
   files (æøå) are read correctly.
 - PDF output is not included (it would need LaTeX or LibreOffice).
 
-Settings (last format and folder, window size) are kept in
+The window opens where you left it: same size, position and maximised
+state (on the main screen if its monitor is gone).
+
+Settings (last format and folder, window size and position, dark mode) are kept in
 `%LOCALAPPDATA%\FileConverter\settings.json`.
 
 ## Files
@@ -87,6 +90,8 @@ Settings (last format and folder, window size) are kept in
   pictures (pdftoppm), pictures to A4 PDF, OCR (Tesseract). No window code.
 - `file_converter/pdf_tab.py`: the PDF pages tab (page grid, drag and drop)
 - `file_converter/theme.py`: dark and light mode (adapted from NetFinder)
+- `file_converter/window_state.py`: remembers window size, position, maximised
+  (ported from NetFinder)
 - `tools/make_icon.ps1`: builds `icon.ico` (violet tile, two arrows)
 
 ## Tests

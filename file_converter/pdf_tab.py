@@ -39,7 +39,7 @@ class PdfTab:
         self.on_tools_changed = on_tools_changed
         self._build()
         threading.Thread(target=self._thumb_worker, daemon=True).start()
-        self.root.after(100, self._poll)
+        self._poll_job = self.root.after(100, self._poll)
 
     # ------------------------------------------------------------ layout
 
@@ -482,7 +482,7 @@ class PdfTab:
             if final and not self.busy():
                 self._update_status(final)
                 self._final = None
-        self.root.after(100, self._poll)
+        self._poll_job = self.root.after(100, self._poll)
 
     # ------------------------------------------------------------ opening
 
@@ -642,5 +642,6 @@ class PdfTab:
         return True
 
     def close(self):
+        self.root.after_cancel(self._poll_job)
         if self.work:
             shutil.rmtree(self.work, ignore_errors=True)
